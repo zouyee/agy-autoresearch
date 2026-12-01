@@ -1,0 +1,8 @@
+{
+  "name": "agy-autoresearch",
+  "displayName": "agy-autoresearch",
+  "version": "0.1.0",
+  "description": "Autonomous optimization loop: benchmark each change, auto-commit improvements, auto-revert regressions.",
+  "license": "MIT",
+  "keywords": ["autoresearch", "experiment", "benchmark", "optimization", "mcp"]
+}

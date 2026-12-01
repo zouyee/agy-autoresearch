@@ -1,0 +1,11 @@
+{
+  "agy-autoresearch-session": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node -e \"var f=require('fs'),p=require('path'),o=require('os'),u=require('url'),e=process.env,h='';try{h=o.homedir()}catch(x){}var c=[e.PLUGIN_ROOT,e.AGY_PLUGIN_ROOT,e.GEMINI_HOME?p.join(e.GEMINI_HOME,'config','plugins','agy-autoresearch'):'',h?p.join(h,'.gemini','config','plugins','agy-autoresearch'):'',p.join('.agents','plugins','agy-autoresearch')];var hit=0;for(var d of c){if(!d)continue;var s=p.resolve(d,'src','session-start.mjs');if(f.existsSync(s)){hit=1;import(u.pathToFileURL(s).href).then(function(m){return m.runSessionStart()}).catch(function(){process.stdout.write('{}')});break;}}if(!hit)process.stdout.write('{}')\"",
+        "timeout": 5
+      }
+    ]
+  }
+}

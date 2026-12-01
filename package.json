@@ -1,0 +1,29 @@
+{
+  "name": "agy-autoresearch",
+  "version": "0.1.0",
+  "description": "Autonomous experiment loop for Antigravity: try an idea, measure it, keep improvements, revert regressions.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "agy-autoresearch": "bin/agy-autoresearch.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "rules",
+    "skills",
+    "assets",
+    "plugin.json",
+    "mcp_config.json",
+    "hooks.json",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs && bash test/finalize_test.sh"
+  }
+}

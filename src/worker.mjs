@@ -1,0 +1,146 @@
+// Background experiment runner.
+// agy drops tool results after 180 s, while pi's default benchmark timeout is 600 s. So every
+// run_experiment executes in a detached worker process; the tool waits up to the call budget
+// and, if the run is still going, returns "still running". The next run_experiment call
+// attaches to the same run instead of starting a new one. Pause kills the worker (= pi's Esc).
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { runExperiment, resolveWorkDir } from "./experiment.mjs";
+import { runtimeDir, readRuntime, writeRuntime, isAlive } from "./state.mjs";
+import { formatDuration } from "./timing.mjs";
+
+const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "agy-autoresearch.mjs");
+export const CALL_BUDGET_MS = 150000;
+const POLL_MS = 200;
+
+function writeJson(file, value) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(value));
+  fs.renameSync(tmp, file);
+}
+
+const readJson = (file) => {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+};
+
+/** Entry point of `agy-autoresearch worker <job.json>`. */
+export async function workerMain(jobFile) {
+  const job = readJson(jobFile);
+  if (!job) process.exit(2);
+  const ac = new AbortController();
+  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => ac.abort());
+  let result;
+  try {
+    result = await runExperiment(job.params, job.cwd, { signal: ac.signal });
+  } catch (e) {
+    result =
+      e?.message === "aborted"
+        ? { logged: false, aborted: true, text: "⏸ Experiment aborted (autoresearch paused). Nothing was logged; the working tree was not committed or reverted." }
+        : { logged: false, text: `💥 run_experiment internal error: ${e?.stack || e}` };
+  }
+  writeJson(job.resultFile, result);
+  process.exit(0);
+}
+
+function spawnWorker(params, cwd, workDir) {
+  const dir = runtimeDir(workDir);
+  const id = crypto.randomBytes(6).toString("hex");
+  const jobFile = path.join(dir, `job-${id}.json`);
+  const resultFile = path.join(dir, `result-${id}.json`);
+  writeJson(jobFile, { params, cwd, resultFile });
+  const child = spawn(process.execPath, [BIN, "worker", jobFile], { cwd: workDir, detached: true, stdio: "ignore" });
+  child.unref();
+  const worker = { id, pid: child.pid, startedAt: Date.now(), description: params.description || "", jobFile, resultFile };
+  writeRuntime(workDir, { worker });
+  return worker;
+}
+
+function cleanup(workDir, worker) {
+  for (const f of [worker.jobFile, worker.resultFile]) fs.rmSync(f, { force: true });
+  if (readRuntime(workDir).worker?.id === worker.id) writeRuntime(workDir, { worker: null });
+}
+
+/** Wait for the worker's result until `deadline`. Returns the result or null if still running. */
+async function waitFor(workDir, worker, deadline) {
+  for (;;) {
+    const r = readJson(worker.resultFile);
+    if (r) {
+      cleanup(workDir, worker);
+      return r;
+    }
+    if (!isAlive(worker.pid)) {
+      // Died without a result (killed hard, crashed): re-check once for a late rename.
+      const late = readJson(worker.resultFile);
+      cleanup(workDir, worker);
+      return late ?? { logged: false, text: "💥 Experiment worker exited without a result. Nothing was logged; check the working tree with git status before the next run." };
+    }
+    if (Date.now() >= deadline) return null;
+    await new Promise((res) => setTimeout(res, POLL_MS));
+  }
+}
+
+function stillRunning(worker) {
+  const elapsed = formatDuration((Date.now() - worker.startedAt) / 1000);
+  return (
+    `⏳ Experiment still running (${elapsed}): ${worker.description || "(no description)"}\n` +
+    `Call run_experiment again (same or empty arguments) to keep waiting for this run. ` +
+    `Do not edit files in scope meanwhile; the result is logged, committed or reverted when it finishes.`
+  );
+}
+
+/** The run_experiment tool: start (or attach to) a background run and wait within the call budget. */
+export async function runExperimentTool(params, cwd, { preflight }) {
+  const workDir = resolveWorkDir(cwd);
+  const budget = Number(process.env.AGY_AUTORESEARCH_CALL_BUDGET_MS) || CALL_BUDGET_MS;
+  const deadline = Date.now() + Math.max(1000, budget - 10000);
+  let worker = readRuntime(workDir).worker;
+  let note = "";
+  if (worker && !isAlive(worker.pid) && !fs.existsSync(worker.resultFile)) {
+    cleanup(workDir, worker);
+    worker = null;
+  }
+  if (worker) {
+    if (params.description && worker.description && params.description !== worker.description) {
+      note = `Note: run "${worker.description}" was already in progress; returning its result. Your new description was not started.\n\n`;
+    }
+  } else {
+    const refused = preflight(params, cwd);
+    if (refused) return { ok: false, text: refused };
+    worker = spawnWorker(params, cwd, workDir);
+  }
+  const r = await waitFor(workDir, worker, deadline);
+  if (!r) return { ok: true, text: stillRunning(worker) };
+  return { ok: r.logged || !!r.aborted, text: note + r.text };
+}
+
+/** Kill a running worker (pause/finalize/clear). Returns true if one was running. */
+export async function abortWorker(workDir) {
+  const worker = readRuntime(workDir).worker;
+  if (!worker) return false;
+  const alive = isAlive(worker.pid);
+  if (alive) {
+    try {
+      process.kill(worker.pid, "SIGTERM");
+    } catch {
+      /* gone */
+    }
+    const until = Date.now() + 5000;
+    while (isAlive(worker.pid) && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+    if (isAlive(worker.pid)) {
+      try {
+        process.kill(worker.pid, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+    }
+  }
+  cleanup(workDir, worker);
+  return alive;
+}

@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "autoresearch": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/bin/agy-autoresearch.mjs",
+        "serve"
+      ],
+      "tools": {
+        "init_experiment": {
+          "eager": true
+        },
+        "run_experiment": {
+          "eager": true
+        },
+        "autoresearch": {
+          "eager": true
+        }
+      }
+    }
+  }
+}

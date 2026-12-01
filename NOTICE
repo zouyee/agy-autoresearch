@@ -1,0 +1,9 @@
+agy-autoresearch is a port of pi-autoresearch to Google Antigravity.
+
+pi-autoresearch v2.0.0 (644439e): https://github.com/davebcn87/pi-autoresearch
+Copyright (c) 2026 Tobi Lutke, David Cortés — MIT License
+
+Copied with modifications: skills/autoresearch-create, skills/autoresearch-finalize
+(finalize.sh unchanged), skills/autoresearch-hooks (examples unchanged),
+assets/template.html, test/finalize_test.sh.
+The logic in src/ is a JavaScript port of extensions/pi-autoresearch/*.ts.
