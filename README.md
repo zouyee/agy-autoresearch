@@ -39,11 +39,11 @@ agy 插件只有 MCP、skills、rules 和 hooks，没有斜杠命令、TUI 和�
 | `/autoresearch <子命令>` | `autoresearch` 工具的 `action`；用户用自然语言说，agent 调用 |
 | 编辑器上方的 widget、全屏 dashboard | `autoresearch` {action:"status"} 输出结果表；`export` 的浏览器 dashboard 保留 |
 | Esc 中止当前运行并暂停 | 用户说"暂停"，agent 调用 `pause`，后台运行被终止，不记录 |
-| 单次运行可以持续 600 秒 | agy 超过 180 秒会丢弃工具结果，所以每次实验都在后台 worker 进程里跑。工具最多等 140 秒，没跑完就返回"still running"，再次调用 `run_experiment` 会接着等同一次运行 |
+| 单次运行可以持续 600 秒 | agy 超过 180 秒会丢弃工具结果，所以每次实验都在后台 worker 进程里跑。工具最多等 140 秒，没跑完就返回"still running"，再用 `wait: true` 调用 `run_experiment` 会接着等同一次运行，不会重开 |
 | hook 的 stdout 作为 steer 消息 | 追加到本次工具结果末尾（`── after hook ──` / `── before hook ──`） |
 | 会话压缩时注入确定性摘要；`compactEvery`、`compactAtPercent`、`compactAtTokens` | agy 没有压缩钩子：新会话开始时由 SessionStart hook 注入同一份摘要，中途可用 `summary` 获取。这三个配置项不支持 |
 | 激活/暂停状态存在 pi 会话里 | 存在 `~/.cache/agy-autoresearch/<工作目录哈希>/state.json`，不进 git |
-| 自动续跑（`{ continue: true }`、200 轮上限） | 由 agent 按 skill 中的 "LOOP FOREVER" 规则继续；无宿主级续跑 |
+| 自动续跑（`{ continue: true }`），200 轮或连续 20 次以上 discard/crash 时停止 | 由 agent 按 skill 中的 "LOOP FOREVER" 规则继续；同样的两个上限触发时自动暂停（200 轮按自上次启动/恢复以来的实验数计） |
 
 `.auto/config.json` 支持 `workingDir` 和 `maxIterations`。
 
@@ -71,6 +71,6 @@ agy-autoresearch run <tool> '<json>'
 ## 测试
 
 ```bash
-npm test                     # node --test
+npm test                     # node --test（含 test/upstream：上游单元测试，经 shim 对照本移植）
 bash test/finalize_test.sh   # 上游 finalize.sh 测试
 ```

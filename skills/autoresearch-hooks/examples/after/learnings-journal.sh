@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Append one human-readable line per run to a file that survives revert
-# and accumulates across sessions. Pure side effect — no steer.
+# and accumulates across sessions. Pure side effect — no output.
 
 set -euo pipefail
 

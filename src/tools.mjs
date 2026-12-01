@@ -30,7 +30,7 @@ export const TOOLS = [
   {
     name: "run_experiment",
     description:
-      'Run an experiment: execute .auto/measure.sh (default), then .auto/checks.sh when present, parse METRIC/TIMING lines, decide keep/discard/crash/checks_failed, auto-commit (keep) or revert (otherwise) code, and commit .auto/ learnings. Output is the last 10 lines / 4KB. If the benchmark exits 0 without "METRIC <primary>=<number>", reports the format error without logging or touching git. Long runs continue in the background: if the result says "still running", call run_experiment again to keep waiting for the same run.',
+      'Run an experiment: execute .auto/measure.sh (default), then .auto/checks.sh when present, parse METRIC/TIMING lines, decide keep/discard/crash/checks_failed, auto-commit (keep) or revert (otherwise) code, and commit .auto/ learnings. Output is the last 10 lines / 4KB. If the benchmark exits 0 without "METRIC <primary>=<number>", reports the format error without logging or touching git. Long runs continue in the background: if the result says "still running", call run_experiment again with wait:true to keep waiting for the same run.',
     inputSchema: {
       type: "object",
       properties: {
@@ -44,6 +44,7 @@ export const TOOLS = [
         revisits_run: { type: "integer", minimum: 1, description: "Earlier discarded run number retried after its assumptions changed." },
         prev_learning: { type: "string", description: "Takeaway from the previous run's output (attached to the previous run's ASI)." },
         asi: { type: "object", additionalProperties: true, description: "Extra structured notes (key/value) persisted in .auto/log.jsonl." },
+        wait: { type: "boolean", description: 'Only wait for the run already in progress (after a "still running" result); never starts a new run.' },
       },
       required: ["description"],
     },
@@ -94,7 +95,7 @@ function repairArgs(args) {
   for (const k of ["timeout_seconds", "checks_timeout_seconds", "revisits_run"]) {
     if (typeof args[k] === "string" && args[k].trim() !== "" && Number.isFinite(Number(args[k]))) args[k] = Number(args[k]);
   }
-  if (typeof args.keep_on_tie === "string") args.keep_on_tie = args.keep_on_tie === "true";
+  for (const k of ["keep_on_tie", "wait"]) if (typeof args[k] === "string") args[k] = args[k] === "true";
   return args;
 }
 

@@ -5,9 +5,9 @@ const isWin = process.platform === "win32";
 
 /**
  * Run a binary (no shell) or a shell command line.
- * @returns {Promise<{code:number|null, stdout:string, stderr:string, ms:number, timedOut:boolean, error?:string}>}
+ * @returns {Promise<{code:number|null, stdout:string, stderr:string, ms:number, timedOut:boolean, aborted?:boolean, error?:string}>}
  */
-export function run(cmd, args, { cwd, timeoutMs = 60000, maxBytes = 4 * 1024 * 1024, shell = false, env, input } = {}) {
+export function run(cmd, args, { cwd, timeoutMs = 60000, maxBytes = 4 * 1024 * 1024, shell = false, env, input, signal } = {}) {
   return new Promise((resolve) => {
     const t0 = Date.now();
     let child;
@@ -47,18 +47,28 @@ export function run(cmd, args, { cwd, timeoutMs = 60000, maxBytes = 4 * 1024 * 1
       timedOut = true;
       kill();
     }, Math.max(1, timeoutMs));
+    let aborted = false;
+    const onAbort = () => {
+      aborted = true;
+      kill();
+    };
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
     child.on("error", (e) => {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       resolve({ code: null, stdout: "", stderr: "", ms: Date.now() - t0, timedOut, error: String(e.message || e) });
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       resolve({
         code,
         stdout: Buffer.concat(out).toString("utf8"),
         stderr: Buffer.concat(err).toString("utf8"),
         ms: Date.now() - t0,
         timedOut,
+        aborted,
       });
     });
     if (input != null) child.stdin.end(input);

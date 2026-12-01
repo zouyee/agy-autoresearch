@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tag every new best with a sortable git tag so `git log --tags` becomes
-# a progression record. Pure side effect — no steer.
+# a progression record. Pure side effect — no output.
 
 set -euo pipefail
 

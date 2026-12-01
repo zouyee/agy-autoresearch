@@ -21,7 +21,7 @@ export function runtimeDir(workDir) {
 
 const statePath = (workDir) => path.join(runtimeDir(workDir), "state.json");
 
-const DEFAULT = { active: false, paused: false, finalized: false, iterationStartedAt: null, worker: null };
+const DEFAULT = { active: false, paused: false, finalized: false, iterationStartedAt: null, runsSinceActivation: 0, worker: null };
 
 export function readRuntime(workDir) {
   try {

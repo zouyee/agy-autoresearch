@@ -4,14 +4,13 @@
 import fs from "node:fs";
 import { loadState, currentResults, findBaselineMetric, findBestMetric, resolveWorkDir, validateWorkDir, readMaxExperiments, computeConfidence, sessionSnapshot, readLastRun } from "./experiment.mjs";
 import { promptPath, sessionFileCandidates, hasSessionFiles } from "./paths.mjs";
-import { readRuntime, writeRuntime } from "./state.mjs";
+import { readRuntime, writeRuntime, isAlive } from "./state.mjs";
 import { abortWorker } from "./worker.mjs";
 import { exportDashboard, stopDashboard } from "./dashboard.mjs";
 import { buildSummary } from "./summary.mjs";
 import { fireHook } from "./hooks.mjs";
 import { formatNum, formatDelta } from "./format.mjs";
 import { formatDuration, timingSummary } from "./timing.mjs";
-import { isAlive } from "./state.mjs";
 
 export const ACTIONS = [
   ["start", "Enter autoresearch mode. With `.auto/prompt.md`: resume the loop using `context`. Without: set up a new session (load the autoresearch-create skill)."],
@@ -73,8 +72,8 @@ function statusText(cwd, workDir) {
   return lines.join("\n");
 }
 
-async function activate(workDir, context) {
-  writeRuntime(workDir, { active: true, paused: false, finalized: false, iterationStartedAt: Date.now() });
+async function activate(workDir) {
+  writeRuntime(workDir, { active: true, paused: false, finalized: false, iterationStartedAt: Date.now(), runsSinceActivation: 0 });
   const state = loadState(workDir);
   return fireHook({ event: "before", cwd: workDir, next_run: state.results.length + 1, last_run: readLastRun(workDir), session: sessionSnapshot(state) });
 }
@@ -97,7 +96,7 @@ export async function control(args, cwd) {
     case "start": {
       const context = (args.context || "").trim();
       if (hasPrompt) {
-        const steer = await activate(workDir, context);
+        const steer = await activate(workDir);
         let text = buildSummary(workDir, {
           header: `# Autoresearch resumed\n\nAutoresearch mode ON.${context ? ` User context for this resume: ${context}` : ""}\nRead the state below, update .auto/prompt.md if the context changes the plan, then continue the loop with run_experiment.`,
         });
@@ -105,17 +104,18 @@ export async function control(args, cwd) {
         if (steer) text += `\n\n── before hook ──\n${steer}`;
         return { ok: true, text };
       }
-      writeRuntime(workDir, { active: true, paused: false, finalized: false, iterationStartedAt: Date.now() });
+      const steer = await activate(workDir);
       return {
         ok: true,
         text:
           `Autoresearch mode ON (new session).${context ? `\nGoal from the user: ${context}` : ""}\n` +
-          "Load the `autoresearch-create` skill now and follow it: infer goal and metric, call init_experiment immediately, then write .auto/prompt.md, .auto/measure.sh (and .auto/checks.sh if correctness matters) and start the loop.",
+          "Load the `autoresearch-create` skill now and follow it: infer goal and metric, call init_experiment immediately, then write .auto/prompt.md, .auto/measure.sh (and .auto/checks.sh if correctness matters) and start the loop." +
+          (steer ? `\n\n── before hook ──\n${steer}` : ""),
       };
     }
     case "pause": {
       const aborted = await abortWorker(workDir);
-      writeRuntime(workDir, { active: false, paused: true });
+      writeRuntime(workDir, { active: false, paused: true, iterationStartedAt: null });
       return {
         ok: true,
         text: `⏸ Autoresearch paused${aborted ? " — aborted the running experiment (not logged; working tree left as is)" : ""}. Stop the loop now. Resume with {action:"resume"}; stop for good with {action:"finalize"} or by deleting .auto/.`,

@@ -124,8 +124,12 @@ test("long runs continue in the background and the next call attaches to the sam
     let r = await call(cwd, "run_experiment", { description: "slow" });
     assert.match(r.text, /⏳ Experiment still running/);
     r = await call(cwd, "run_experiment", { description: "something else" });
-    for (let i = 0; i < 10 && /still running/.test(r.text); i++) r = await call(cwd, "run_experiment", { description: "slow" });
+    assert.match(r.text, /already in progress|KEEP #1: slow|still running/);
+    for (let i = 0; i < 10 && /still running/.test(r.text); i++) r = await call(cwd, "run_experiment", { description: "slow", wait: true });
     assert.match(r.text, /KEEP #1: slow/);
+    assert.equal(logRuns(cwd).length, 1);
+    r = await call(cwd, "run_experiment", { description: "slow", wait: true });
+    assert.match(r.text, /result of the run that already finished[\s\S]*KEEP #1: slow/);
     assert.equal(logRuns(cwd).length, 1);
   } finally {
     if (prev === undefined) delete process.env.AGY_AUTORESEARCH_CALL_BUDGET_MS;

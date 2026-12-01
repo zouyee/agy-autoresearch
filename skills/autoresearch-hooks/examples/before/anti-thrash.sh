@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# After N consecutive discards, emit a steer suggesting a structural rethink.
+# After N consecutive discards, print a message suggesting a structural rethink.
 # Uses session state plus the jsonl tail to detect repeated failure patterns.
 
 set -euo pipefail

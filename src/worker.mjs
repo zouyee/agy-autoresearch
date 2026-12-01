@@ -62,9 +62,13 @@ function spawnWorker(params, cwd, workDir) {
   return worker;
 }
 
-function cleanup(workDir, worker) {
+function cleanup(workDir, worker, result) {
   for (const f of [worker.jobFile, worker.resultFile]) fs.rmSync(f, { force: true });
-  if (readRuntime(workDir).worker?.id === worker.id) writeRuntime(workDir, { worker: null });
+  const patch = {};
+  if (readRuntime(workDir).worker?.id === worker.id) patch.worker = null;
+  // Kept so a second waiter (or a retry after a lost tool result) can still read it.
+  if (result) patch.lastResult = { id: worker.id, description: worker.description, finishedAt: Date.now(), ...result };
+  if (Object.keys(patch).length) writeRuntime(workDir, patch);
 }
 
 /** Wait for the worker's result until `deadline`. Returns the result or null if still running. */
@@ -72,14 +76,20 @@ async function waitFor(workDir, worker, deadline) {
   for (;;) {
     const r = readJson(worker.resultFile);
     if (r) {
-      cleanup(workDir, worker);
+      cleanup(workDir, worker, r);
       return r;
     }
     if (!isAlive(worker.pid)) {
       // Died without a result (killed hard, crashed): re-check once for a late rename.
       const late = readJson(worker.resultFile);
+      if (late) {
+        cleanup(workDir, worker, late);
+        return late;
+      }
+      const last = readRuntime(workDir).lastResult;
+      if (last?.id === worker.id) return last; // another waiter already collected it
       cleanup(workDir, worker);
-      return late ?? { logged: false, text: "💥 Experiment worker exited without a result. Nothing was logged; check the working tree with git status before the next run." };
+      return { logged: false, text: "💥 Experiment worker exited without a result. Nothing was logged; check the working tree with git status before the next run." };
     }
     if (Date.now() >= deadline) return null;
     await new Promise((res) => setTimeout(res, POLL_MS));
@@ -90,7 +100,7 @@ function stillRunning(worker) {
   const elapsed = formatDuration((Date.now() - worker.startedAt) / 1000);
   return (
     `⏳ Experiment still running (${elapsed}): ${worker.description || "(no description)"}\n` +
-    `Call run_experiment again (same or empty arguments) to keep waiting for this run. ` +
+    `Call run_experiment again with {"description": "${(worker.description || "").replace(/"/g, "'")}", "wait": true} to keep waiting for this run. ` +
     `Do not edit files in scope meanwhile; the result is logged, committed or reverted when it finishes.`
   );
 }
@@ -106,6 +116,11 @@ export async function runExperimentTool(params, cwd, { preflight }) {
     cleanup(workDir, worker);
     worker = null;
   }
+  if (!worker && params.wait === true) {
+    const last = readRuntime(workDir).lastResult;
+    if (last) return { ok: last.logged || !!last.aborted, text: `(result of the run that already finished)\n${last.text}` };
+    return { ok: false, text: "No experiment is running and no finished result is waiting. Call run_experiment without wait to start one." };
+  }
   if (worker) {
     if (params.description && worker.description && params.description !== worker.description) {
       note = `Note: run "${worker.description}" was already in progress; returning its result. Your new description was not started.\n\n`;
@@ -113,7 +128,23 @@ export async function runExperimentTool(params, cwd, { preflight }) {
   } else {
     const refused = preflight(params, cwd);
     if (refused) return { ok: false, text: refused };
-    worker = spawnWorker(params, cwd, workDir);
+    // Two concurrent calls must not start two runs on one working tree.
+    const lock = path.join(runtimeDir(workDir), "spawn.lock");
+    let fd;
+    try {
+      fd = fs.openSync(lock, "wx");
+    } catch {
+      const stale = Date.now() - (fs.statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? 0) > 30000;
+      if (stale) fs.rmSync(lock, { force: true });
+      return { ok: false, text: "❌ Another run_experiment call is starting a run right now. Call run_experiment again (not in parallel) to wait for it." };
+    }
+    try {
+      worker = readRuntime(workDir).worker;
+      if (!worker || !isAlive(worker.pid)) worker = spawnWorker(params, cwd, workDir);
+    } finally {
+      fs.closeSync(fd);
+      fs.rmSync(lock, { force: true });
+    }
   }
   const r = await waitFor(workDir, worker, deadline);
   if (!r) return { ok: true, text: stillRunning(worker) };

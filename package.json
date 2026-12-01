@@ -24,6 +24,6 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs && bash test/finalize_test.sh"
+    "test": "node --test test/*.test.mjs test/upstream/*.test.mjs && bash test/finalize_test.sh"
   }
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # If the ideas backlog exists, surface the top unchecked bullet
-# as a steer nudge. Format assumes markdown checkboxes: `- [ ] idea`.
+# as a nudge. Format assumes markdown checkboxes: `- [ ] idea`.
 
 set -euo pipefail
 

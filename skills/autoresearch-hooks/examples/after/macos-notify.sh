@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fires a native macOS banner (and optional steer) only on milestone runs.
+# Fires a native macOS banner (and optional message) only on milestone runs.
 # Uses osascript, which is built into macOS. For other platforms swap to
 # terminal-notifier, notify-send (Linux), or a webhook curl.
 

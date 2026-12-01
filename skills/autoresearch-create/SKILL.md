@@ -10,7 +10,7 @@ Autonomous experiment loop: try ideas, keep what works, discard what doesn't, ne
 ## Tools
 
 - **`init_experiment`** — configure session (name, metric, unit, direction). Call again to re-initialize with a new baseline when the optimization target changes.
-- **`run_experiment`** — runs `.auto/measure.sh` (default) + `.auto/checks.sh`, parses `METRIC`/`TIMING`, auto-decides `keep`/`discard`/`crash`/`checks_failed`, commits or reverts code, and commits `.auto/` learnings in one call. Pass `description` + optional `hypothesis`, `prev_learning`, `keep_on_tie`, `revisits_run`, or `asi`. Runs longer than one tool call continue in the background: when the result says "still running", call `run_experiment` again to keep waiting for the same run.
+- **`run_experiment`** — runs `.auto/measure.sh` (default) + `.auto/checks.sh`, parses `METRIC`/`TIMING`, auto-decides `keep`/`discard`/`crash`/`checks_failed`, commits or reverts code, and commits `.auto/` learnings in one call. Pass `description` + optional `hypothesis`, `prev_learning`, `keep_on_tie`, `revisits_run`, or `asi`. Runs longer than one tool call continue in the background: when the result says "still running", call `run_experiment` again with `wait: true` to keep waiting for the same run (`wait` never starts a new one).
 - **`autoresearch`** — loop control (`start`, `status`, `pause`, `resume`, `finalize`, `clear`, `export`, `summary`). Call it when the user asks to pause, resume, finalize or see progress. `export` opens the live browser dashboard; `status` prints the results table.
 
 ## Session files

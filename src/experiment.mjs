@@ -69,6 +69,32 @@ export function loadState(workDir) {
 
 export const currentResults = (results, segment) => results.filter((r) => r.segment === segment);
 
+/** pi stops auto-resuming after more than this many trailing discards/crashes in a segment. */
+export const CONSECUTIVE_FAILURE_OVERRIDE_LIMIT = 20;
+
+/** pi's auto-resume ceiling. Here: runs since the loop was last started/resumed. */
+export const AUTORESUME_TURN_LIMIT = 200;
+
+/** Why the loop must stop on its own, or null. Same rules and messages as pi. */
+export function autoResumeStopReasonFor({ autoResumeTurns, state }) {
+  if (autoResumeTurns >= AUTORESUME_TURN_LIMIT) return `Autoresearch auto-resume limit reached (${AUTORESUME_TURN_LIMIT} turns)`;
+  const failures = countConsecutiveDiscardOrCrashResults(state);
+  if (failures > CONSECUTIVE_FAILURE_OVERRIDE_LIMIT) return `Autoresearch auto-resume stopped — ${failures} consecutive discards/crashes`;
+  return null;
+}
+
+/** Count trailing discard/crash results in the current segment. */
+export function countConsecutiveDiscardOrCrashResults(state) {
+  let count = 0;
+  for (let i = state.results.length - 1; i >= 0; i--) {
+    const r = state.results[i];
+    if (r.segment !== state.currentSegment) break;
+    if (r.status === "discard" || r.status === "crash") count++;
+    else break;
+  }
+  return count;
+}
+
 export function findBaselineMetric(results, segment) {
   return firstSuccessfulRun(results, segment)?.metric ?? null;
 }
@@ -212,7 +238,7 @@ export async function initExperiment(params, cwd) {
   }
   const rt = readRuntime(workDir);
   const wasInactive = !rt.active || rt.paused;
-  writeRuntime(workDir, { active: true, paused: false, finalized: false, iterationStartedAt: Date.now() });
+  writeRuntime(workDir, { active: true, paused: false, finalized: false, iterationStartedAt: Date.now(), runsSinceActivation: 0 });
 
   let steer = null;
   if (wasInactive) {
@@ -388,7 +414,7 @@ export async function runExperiment(params, cwd, { signal, onStart } = {}) {
   const cp = checksPath(workDir);
   if (benchmarkPassed && fs.existsSync(cp)) {
     const ct0 = Date.now();
-    const r = await run("bash", [cp], { cwd: workDir, timeoutMs: (params.checks_timeout_seconds ?? 300) * 1000 });
+    const r = await run("bash", [cp], { cwd: workDir, timeoutMs: (params.checks_timeout_seconds ?? 300) * 1000, signal });
     checksDuration = (Date.now() - ct0) / 1000;
     checksTimedOut = r.timedOut;
     checksPass = r.code === 0 && !r.timedOut;
@@ -605,9 +631,16 @@ export async function runExperiment(params, cwd, { signal, onStart } = {}) {
   if (after) steers.push(["after", after]);
 
   const limitReached = max !== null && segmentCount >= max;
+  const turns = (readRuntime(workDir).runsSinceActivation ?? 0) + 1;
+  writeRuntime(workDir, { runsSinceActivation: turns });
+  const stopReason = autoResumeStopReasonFor({ autoResumeTurns: turns, state });
   if (limitReached) {
     text += `\n\n🛑 Maximum experiments reached (${max}). STOP the experiment loop now.`;
     writeRuntime(workDir, { active: false });
+  } else if (stopReason) {
+    // pi's auto-resume guards: pause instead of burning more turns on a stuck or runaway loop.
+    text += `\n\n🛑 ${stopReason}. Autoresearch is now paused: STOP the loop and report to the user; they can resume with {action:"resume"}.`;
+    writeRuntime(workDir, { active: false, paused: true, iterationStartedAt: null });
   } else if (readRuntime(workDir).active) {
     text +=
       "\n\nBefore choosing the next experiment, consider whether this result or discovery invalidates a previous discard's rollback reason. If so, name what changed and weigh a targeted retry against other candidates. Otherwise, move on. Don't revive a discarded idea without a changed assumption. Verification reruns to resolve measurement noise are separate.";
