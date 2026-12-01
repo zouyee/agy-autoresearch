@@ -117,3 +117,13 @@ test("works in a directory that is not a git repository", async () => {
   assert.match(r.text, /KEEP #1/);
   assert.equal(logRuns(cwd)[0].commit, "");
 });
+
+test("active loop results end with an explicit continue directive; limit results do not", async () => {
+  const cwd = session({ ".auto/config.json": JSON.stringify({ maxIterations: 2 }) });
+  await init(cwd);
+  let r = await call(cwd, "run_experiment", { description: "baseline" });
+  assert.match(r.text, /▶ CONTINUE NOW/);
+  r = await call(cwd, "run_experiment", { description: "second" });
+  assert.doesNotMatch(r.text, /CONTINUE NOW/);
+  assert.match(r.text, /STOP the experiment loop now/);
+});

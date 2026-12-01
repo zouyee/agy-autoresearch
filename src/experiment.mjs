@@ -643,7 +643,8 @@ export async function runExperiment(params, cwd, { signal, onStart } = {}) {
     writeRuntime(workDir, { active: false, paused: true, iterationStartedAt: null });
   } else if (readRuntime(workDir).active) {
     text +=
-      "\n\nBefore choosing the next experiment, consider whether this result or discovery invalidates a previous discard's rollback reason. If so, name what changed and weigh a targeted retry against other candidates. Otherwise, move on. Don't revive a discarded idea without a changed assumption. Verification reruns to resolve measurement noise are separate.";
+      "\n\nBefore choosing the next experiment, consider whether this result or discovery invalidates a previous discard's rollback reason. If so, name what changed and weigh a targeted retry against other candidates. Otherwise, move on. Don't revive a discarded idea without a changed assumption. Verification reruns to resolve measurement noise are separate." +
+      "\n\n▶ CONTINUE NOW: do not stop, summarize or ask the user. Pick the next hypothesis, edit the files in scope and call run_experiment again in this same turn. Only a pause, finalize, or a 🛑 limit message ends the loop.";
     const before = await fireHook({ event: "before", cwd: workDir, next_run: state.results.length + 1, last_run: entry, session: sessionSnapshot(state) });
     if (before) steers.push(["before", before]);
   }
