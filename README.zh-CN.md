@@ -89,13 +89,15 @@ agent 会调用 `autoresearch` `{action:"start"}`，加载 `autoresearch-create`
 {
   "workingDir": "/path/to/project",
   "maxIterations": 50,
-  "strictSafety": true
+  "strictSafety": true,
+  "scope": ["src/", "bench/"]
 }
 ```
 
 - `workingDir`：重定向所有文件读写、命令执行与 git 操作目录（支持绝对或相对路径）。
 - `maxIterations`：当前 segment 最大实验轮次，达到后自动停止。
 - `strictSafety`：设为 `true` 时，`init_experiment` 在 `main`/`master` 分支或 `.auto/` 外存在未提交改动时直接拒绝启动。
+- `scope`：可选，允许循环修改的路径前缀列表（相对于 `workingDir`）。若检测到范围外有已跟踪或未跟踪改动，跳过提交/回退并立即自动暂停。
 
 ---
 
@@ -137,8 +139,8 @@ agy-autoresearch --version
 
 ## 安全与测试
 
-- `run_experiment` 会执行 `.auto/measure.sh`、`.auto/checks.sh` 和 `.auto/hooks/` 下的脚本，并自动提交/回退代码。请在专用分支或 worktree 上使用（建议开启 `"strictSafety": true`），详见 [SECURITY.md](SECURITY.md)。
-- 若某次 git 回退失败，系统会**立即自动暂停**，避免脏工作区污染后续实验。
+- **使用前提：** `run_experiment` 会执行 `.auto/measure.sh`、`.auto/checks.sh` 和 `.auto/hooks/` 下的脚本，并自动提交/回退代码。必须在专用分支或 worktree 上使用（建议开启 `"strictSafety": true` 并配置 `"scope"`），非 Git 目录在首次非 keep 结果时会自动暂停。详见 [SECURITY.md](SECURITY.md)。
+- 若某次 git 提交失败、回退失败或检测到 `scope` 范围外改动，系统会**立即自动暂停**，避免未提交改动被下一轮覆盖或脏工作区污染后续实验。
 
 ```bash
 npm run check                # 检查所有 .mjs 语法

@@ -63,6 +63,90 @@ test("non-git repo clearly reports skipped commit and un-reverted discard", asyn
   assert.match(r2.text, /not a git repository — code changes were NOT reverted/);
   assert.doesNotMatch(r2.text, /reverted code changes/);
   assert.equal(read(cwd, "conf"), "N=20\n");
+  // An un-revertable discard must stop the loop instead of polluting the next measurement.
+  assert.match(r2.text, /autoresearch is now paused/);
+  assert.doesNotMatch(r2.text, /CONTINUE NOW/);
+  const next = await call(cwd, "run_experiment", { description: "blocked" });
+  assert.match(next.text, /Autoresearch is paused/);
+});
+
+test("git commit failure on keep auto-pauses and does not record a commit hash", async () => {
+  const cwd = session();
+  await call(cwd, "init_experiment", { name: "commit-fail", metric_name: "total_ms", metric_unit: "ms" });
+  await call(cwd, "run_experiment", { description: "baseline" });
+  write(cwd, "conf", "N=10\n");
+  const hook = path.join(cwd, ".git", "hooks", "pre-commit");
+  fs.mkdirSync(path.dirname(hook), { recursive: true });
+  fs.writeFileSync(hook, "#!/bin/sh\necho 'rejected by hook' >&2\nexit 1\n");
+  fs.chmodSync(hook, 0o755);
+  const head = git(cwd, "rev-parse", "HEAD");
+  const r = await call(cwd, "run_experiment", { description: "better but uncommittable" });
+  assert.match(r.text, /KEEP/);
+  assert.match(r.text, /Git commit failed/);
+  assert.match(r.text, /autoresearch is now paused/);
+  assert.doesNotMatch(r.text, /CONTINUE NOW/);
+  // The improvement stays in the working tree; nothing was committed or reverted.
+  assert.equal(read(cwd, "conf"), "N=10\n");
+  assert.equal(git(cwd, "rev-parse", "HEAD"), head);
+  const last = logRuns(cwd).at(-1);
+  assert.equal(last.status, "keep");
+  assert.equal(last.commit, "");
+  assert.match(last.asi.git_error, /commit failed/);
+  const next = await call(cwd, "run_experiment", { description: "blocked" });
+  assert.match(next.text, /Autoresearch is paused/);
+});
+
+test("scope: out-of-scope changes block commit/revert and pause; in-scope changes proceed", async () => {
+  const cwd = session({ "other.txt": "orig\n", ".auto/config.json": JSON.stringify({ scope: ["./conf", "src/"] }) });
+  await call(cwd, "init_experiment", { name: "scope", metric_name: "total_ms", metric_unit: "ms" });
+  await call(cwd, "run_experiment", { description: "baseline" });
+
+  // In-scope keep commits normally.
+  write(cwd, "conf", "N=40\n");
+  let r = await call(cwd, "run_experiment", { description: "in scope" });
+  assert.match(r.text, /Git: committed/);
+  assert.doesNotMatch(r.text, /paused/);
+
+  // Out-of-scope edit + discard: nothing reverted (user file survives), loop pauses.
+  write(cwd, "conf", "N=90\n");
+  write(cwd, "other.txt", "user work\n");
+  write(cwd, "untracked.txt", "user notes\n");
+  r = await call(cwd, "run_experiment", { description: "touches other files" });
+  assert.match(r.text, /DISCARD/);
+  assert.match(r.text, /changes outside scope \[conf, src\]: (other\.txt, untracked\.txt|untracked\.txt, other\.txt)/);
+  assert.match(r.text, /NOT reverted/);
+  assert.match(r.text, /autoresearch is now paused/);
+  assert.equal(read(cwd, "other.txt"), "user work\n");
+  assert.equal(read(cwd, "untracked.txt"), "user notes\n");
+  assert.equal(read(cwd, "conf"), "N=90\n");
+  assert.match(logRuns(cwd).at(-1).asi.git_error, /out-of-scope/);
+
+  // Out-of-scope edit + keep: code is not committed (only .auto/ learnings), commit hash stays empty, loop pauses.
+  await call(cwd, "autoresearch", { action: "resume" });
+  write(cwd, "conf", "N=5\n");
+  const headBefore = git(cwd, "rev-parse", "HEAD");
+  r = await call(cwd, "run_experiment", { description: "better but out of scope" });
+  assert.match(r.text, /KEEP/);
+  assert.match(r.text, /NOT committed/);
+  assert.match(r.text, /autoresearch is now paused/);
+  assert.equal(git(cwd, "diff", "--name-only", headBefore, "HEAD"), ".auto/log.jsonl");
+  assert.equal(logRuns(cwd).at(-1).commit, "");
+});
+
+test("state lock fails closed instead of running the update without the lock", async () => {
+  const { writeRuntime, readRuntime, runtimeDir } = await import("../src/state.mjs");
+  const cwd = session();
+  writeRuntime(cwd, { paused: false });
+  const lock = path.join(runtimeDir(cwd), "state.lock");
+  fs.writeFileSync(lock, "");
+  try {
+    assert.throws(() => writeRuntime(cwd, { paused: true }), /state lock .* busy/);
+    assert.equal(readRuntime(cwd).paused, false);
+  } finally {
+    fs.rmSync(lock, { force: true });
+  }
+  writeRuntime(cwd, { paused: true });
+  assert.equal(readRuntime(cwd).paused, true);
 });
 
 test("git revert failure auto-pauses the session so dirty code never leaks", async () => {

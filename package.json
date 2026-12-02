@@ -1,6 +1,6 @@
 {
   "name": "agy-autoresearch",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Autonomous experiment loop for Antigravity: try an idea, measure it, keep improvements, revert regressions.",
   "type": "module",
   "license": "MIT",

@@ -42,6 +42,25 @@ export function readMaxExperiments(cwd) {
   return typeof c.maxIterations === "number" && c.maxIterations > 0 ? Math.floor(c.maxIterations) : null;
 }
 
+/**
+ * Optional `scope` in config: path prefixes (relative to workingDir) the loop may change.
+ * Returns a normalized array, or null when unset/empty (whole tree allowed, legacy behavior).
+ */
+export function readScope(cwd) {
+  const c = readConfig(cwd);
+  if (!Array.isArray(c.scope)) return null;
+  const out = c.scope
+    .filter((x) => typeof x === "string" && x.trim())
+    .map((x) => x.trim().replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, ""))
+    .filter((x) => x && x !== "." && !x.startsWith("../") && !path.isAbsolute(x));
+  return out.length ? out : null;
+}
+
+/** True when repo-relative `file` falls under one of the scope prefixes. */
+export function inScope(file, scope) {
+  return scope.some((s) => file === s || file.startsWith(s + "/"));
+}
+
 /** `workingDir` in config redirects file I/O, commands and git. Relative paths resolve against cwd. */
 export function resolveWorkDir(cwd) {
   const c = readConfig(cwd);
@@ -409,6 +428,23 @@ async function revertWorkingTree(workDir) {
   return { ok: true };
 }
 
+/** Changed (tracked or untracked) paths relative to workDir, excluding session files. null on git error. */
+async function changedPaths(workDir) {
+  const r = await git(workDir, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ".", ...GIT_EXCLUDES], 5000);
+  if (r.code !== 0) return null;
+  const toks = r.stdout.split("\0").filter(Boolean);
+  const files = [];
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    files.push(t.slice(3));
+    if (t[0] === "R" || t[0] === "C") files.push(toks[++i]); // rename/copy source follows
+  }
+  // `git status` paths are relative to the repo root; make them relative to workDir.
+  const top = await git(workDir, ["rev-parse", "--show-prefix"], 5000);
+  const prefix = top.code === 0 ? top.stdout.trim() : "";
+  return files.filter(Boolean).map((f) => (prefix && f.startsWith(prefix) ? f.slice(prefix.length) : f));
+}
+
 function appendPrevLearning(workDir, runNumber, learning) {
   try {
     const jp = logPath(workDir);
@@ -597,13 +633,39 @@ export async function runExperiment(params, cwd, { signal, onStart, onBenchPid }
 
   // Git: commit code on keep (excluding .auto/), revert code otherwise, always commit .auto/.
   let gitSummary = "";
-  let revertFailed = false;
+  // Any reason here auto-pauses the loop after logging: the git tree no longer matches the log.
+  const pauseReasons = [];
+  const gitErrors = [];
+  let scopeBlocked = false;
+  const scope = inGit ? readScope(cwd) : null;
+  if (scope) {
+    const changed = await changedPaths(workDir);
+    const outside = changed === null ? null : changed.filter((f) => !inScope(f, scope));
+    if (outside === null || outside.length) {
+      scopeBlocked = true;
+      if (status === "keep") experiment.commit = "";
+      const list = outside === null ? "(git status failed)" : outside.slice(0, 5).join(", ") + (outside.length > 5 ? ` … +${outside.length - 5} more` : "");
+      gitSummary += `\n⚠️ Git: changes outside scope [${scope.join(", ")}]: ${list} — code was NOT ${status === "keep" ? "committed" : "reverted"}`;
+      gitErrors.push(`out-of-scope changes: ${list}`);
+      pauseReasons.push(`Changes outside the configured scope (${list}). Nothing was committed or reverted. Move or revert those files by hand, then resume`);
+    }
+  }
   if (!inGit) {
-    gitSummary += status === "keep" ? `\n📝 Git: skipped (not a git repository)` : `\n⚠️ Git: not a git repository — code changes were NOT reverted (${status})`;
-  } else if (status === "keep") {
+    if (status === "keep") gitSummary += `\n📝 Git: skipped (not a git repository)`;
+    else {
+      gitSummary += `\n⚠️ Git: not a git repository — code changes were NOT reverted (${status})`;
+      pauseReasons.push(`Not a git repository, so the ${status} changes could not be reverted and would contaminate the next run. Undo them by hand (or move the project into git), then resume`);
+    }
+  } else if (status === "keep" && !scopeBlocked) {
     const resultData = { status, [state.metricName || "metric"]: metric, ...secondaryMetrics };
+    const commitFail = (msg) => {
+      gitSummary += `\n⚠️ Git commit failed: ${msg}`;
+      gitErrors.push(`commit failed: ${msg}`);
+      experiment.commit = "";
+      pauseReasons.push(`Git commit of the kept change failed (${msg}). The change is still uncommitted in the working tree and a later discard would wipe it. Commit it by hand, then resume`);
+    };
     const add = await git(workDir, ["add", "-A", "--", ".", ...GIT_EXCLUDES]);
-    if (add.code !== 0) gitSummary += `\n⚠️ Git commit error: git add failed (exit ${add.code}): ${(add.stdout + add.stderr).trim().slice(0, 200)}`;
+    if (add.code !== 0) commitFail(`git add exit ${add.code}: ${(add.stdout + add.stderr).trim().slice(0, 200)}`);
     else {
       const diff = await git(workDir, ["diff", "--cached", "--quiet"]);
       if (diff.code === 0) gitSummary += `\n📝 Git: nothing to commit (code tree clean)`;
@@ -615,15 +677,16 @@ export async function runExperiment(params, cwd, { signal, onStart, onBenchPid }
           const s = await git(workDir, ["rev-parse", "--short=7", "HEAD"], 5000);
           const sha = s.stdout.trim();
           if (sha.length >= 7) experiment.commit = sha;
-        } else gitSummary += `\n⚠️ Git commit failed (exit ${c.code}): ${out.slice(0, 200)}`;
+        } else commitFail(`git commit exit ${c.code}: ${out.slice(0, 200)}`);
       }
     }
   }
 
   if (prevLearning && lastRunNumber !== null) appendPrevLearning(workDir, lastRunNumber, prevLearning);
 
+  if (gitErrors.length) experiment.asi = { ...(experiment.asi || {}), git_error: gitErrors.join("; ") };
   const entry = { run: state.results.length, ...experiment };
-  if (!mergedAsi) delete entry.asi;
+  if (!entry.asi) delete entry.asi;
   try {
     const jp = logPath(workDir);
     ensureParentDir(jp);
@@ -632,13 +695,13 @@ export async function runExperiment(params, cwd, { signal, onStart, onBenchPid }
     gitSummary += `\n⚠️ Failed to write .auto/log.jsonl: ${e.message}`;
   }
 
-  if (inGit && status !== "keep") {
+  if (inGit && status !== "keep" && !scopeBlocked) {
     const rev = await revertWorkingTree(workDir);
     if (rev.ok) {
       gitSummary += `\n📝 Git: reverted code changes (${status}) — .auto/ preserved`;
     } else {
-      revertFailed = true;
       gitSummary += `\n⚠️ Git revert failed: ${rev.reason}`;
+      pauseReasons.push(`Git revert failed (${rev.reason}), so dirty code would contaminate future runs. Fix git state`);
     }
   }
 
@@ -728,8 +791,8 @@ export async function runExperiment(params, cwd, { signal, onStart, onBenchPid }
   const updatedRt = writeRuntime(workDir, (cur) => ({ runsSinceActivation: (cur.runsSinceActivation ?? 0) + 1 }));
   const turns = updatedRt.runsSinceActivation;
   const stopReason = autoResumeStopReasonFor({ autoResumeTurns: turns, state });
-  if (revertFailed) {
-    text += `\n\n🛑 Git revert failed — autoresearch is now paused so dirty code does not contaminate future runs. Fix git state and resume with {action:"resume"}.`;
+  if (pauseReasons.length) {
+    text += `\n\n🛑 autoresearch is now paused: STOP the loop and report to the user.\n${pauseReasons.map((r) => `- ${r} with {action:"resume"}.`).join("\n")}`;
     writeRuntime(workDir, { active: false, paused: true, iterationStartedAt: null });
   } else if (limitReached) {
     text += `\n\n🛑 Maximum experiments reached (${max}). STOP the experiment loop now.`;

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.3] - 2026-12-02
+
+### Added
+- Optional `scope` path-prefix guard in `.auto/config.json`: before committing or reverting, `run_experiment` checks all tracked and untracked changes and auto-pauses without touching out-of-scope files if any change falls outside `scope`.
+- Regression tests covering git commit failure auto-pause, `scope` enforcement on both `keep` and `discard`, non-git discard auto-pause, and fail-closed state locking (`test/regression.test.mjs`).
+
+### Fixed
+- Auto-pause on `git add` / `git commit` failure during `keep` runs (clearing `commit` and recording `asi.git_error`) so uncommitted improvements are never wiped by a subsequent `discard` revert.
+- Auto-pause on non-`keep` runs in non-git directories so un-revertable changes do not contaminate subsequent measurements.
+- Fail-closed state locking in `src/state.mjs`: `withStateLock` now throws on lock contention timeout or lock errors instead of running unlocked updates.
+- CI compatibility in `test/finalize_test.sh`: set default git author/committer environment variables for clean CI runners.
+
 ## [0.0.2] - 2026-12-02
 
 ### Added

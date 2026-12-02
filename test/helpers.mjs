@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 // Keep runtime state out of the real ~/.cache and never open a browser.
 process.env.AGY_AUTORESEARCH_CACHE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ar-cache-"));
 process.env.AGY_AUTORESEARCH_NO_BROWSER = "1";
+process.env.AGY_AUTORESEARCH_LOCK_WAIT_MS ||= "1000";
 
 const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 for (const [k, v] of Object.entries(GIT_ENV)) if (k.startsWith("GIT_")) process.env[k] = v;

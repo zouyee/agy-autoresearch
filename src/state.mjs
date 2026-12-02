@@ -29,6 +29,8 @@ export function spillLogsDir(workDir) {
 }
 
 const DEFAULT = { active: false, paused: false, finalized: false, iterationStartedAt: null, runsSinceActivation: 0, worker: null, lastResult: null };
+const LOCK_WAIT_MS = Number(process.env.AGY_AUTORESEARCH_LOCK_WAIT_MS) > 0 ? Number(process.env.AGY_AUTORESEARCH_LOCK_WAIT_MS) : 5000;
+const LOCK_STALE_MS = 15000;
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 
 function sleepSync(ms) {
@@ -37,19 +39,22 @@ function sleepSync(ms) {
 
 function withStateLock(workDir, fn) {
   const lock = stateLockPath(workDir);
-  const deadline = Date.now() + 3000;
+  const deadline = Date.now() + LOCK_WAIT_MS;
   let fd = null;
   while (fd === null) {
     try {
       fd = fs.openSync(lock, "wx");
     } catch (e) {
-      if (e.code !== "EEXIST") break;
+      // Fail closed: never run the read-modify-write without the lock (a concurrent
+      // update would be silently lost). Holders keep it for milliseconds; a lock older
+      // than LOCK_STALE_MS belongs to a crashed process and is broken.
+      if (e.code !== "EEXIST") throw new Error(`state lock ${lock} unavailable: ${e.code || e.message}`);
       const st = fs.statSync(lock, { throwIfNoEntry: false });
-      if (st && Date.now() - st.mtimeMs > 15000) {
+      if (st && Date.now() - st.mtimeMs > LOCK_STALE_MS) {
         fs.rmSync(lock, { force: true });
         continue;
       }
-      if (Date.now() >= deadline) break;
+      if (Date.now() >= deadline) throw new Error(`state lock ${lock} busy for ${LOCK_WAIT_MS / 1000}s; another agy-autoresearch process is holding it (delete it if no such process exists)`);
       sleepSync(10);
     }
   }

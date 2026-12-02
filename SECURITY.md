@@ -11,8 +11,8 @@
 
 ### Recommended Operational Safeguards
 
-1. **Always run on a dedicated git branch or worktree** (e.g. `git checkout -b autoresearch/<goal>`), never directly on `main`/`master` with uncommitted work.
-2. **Enable `"strictSafety": true` in `.auto/config.json`** to programmatically block `init_experiment` on default branches (`main`/`master`) or dirty working trees.
+1. **Dedicated git branch or worktree is a prerequisite** (e.g. `git checkout -b autoresearch/<goal>` or `git worktree add`), never run directly on `main`/`master` with uncommitted work. Non-git directories auto-pause on the first non-keep result because changes cannot be reverted.
+2. **Enable `"strictSafety": true` and `"scope": [...]` in `.auto/config.json`** to block `init_experiment` on default branches/dirty trees and to auto-pause before committing or reverting if any file outside `scope` was modified or created.
 3. **Inspect `.auto/measure.sh`, `.auto/checks.sh`, and `.auto/hooks/*.sh`** before resuming a session cloned or shared from an untrusted repository.
 4. **Never put secrets** (API tokens, private keys, `.env` files) inside `.auto/` or stdout of benchmark/hook scripts — `.auto/` is committed to git and benchmark output may be persisted in local spill logs under `~/.cache/agy-autoresearch/`.
 

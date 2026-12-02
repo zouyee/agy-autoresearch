@@ -122,7 +122,8 @@ agy-autoresearch --version
 {
   "workingDir": "/path/to/project",
   "maxIterations": 50,
-  "strictSafety": true
+  "strictSafety": true,
+  "scope": ["src/", "bench/"]
 }
 ```
 
@@ -131,6 +132,7 @@ agy-autoresearch --version
 | `workingDir` | `string` | Redirect session files, commands, and git ops (absolute or relative to workspace root). |
 | `maxIterations` | `number` | Hard experiment ceiling for the current segment before auto-stopping. |
 | `strictSafety` | `boolean` | When `true`, `init_experiment` refuses to start on `main`/`master` or with uncommitted changes outside `.auto/`. |
+| `scope` | `string[]` | Optional path prefixes (relative to `workingDir`) the loop is allowed to modify. If any tracked or untracked change falls outside `scope`, `run_experiment` skips commit/revert and auto-pauses. |
 
 ---
 
@@ -155,8 +157,8 @@ agy-autoresearch --version
 
 `run_experiment` executes `.auto/measure.sh`, `.auto/checks.sh`, and `.auto/hooks/*.sh`, and automatically commits or reverts code changes.
 
-- Always work on a dedicated branch or worktree with a clean working tree (enable `"strictSafety": true` to enforce this automatically).
-- If a git revert fails for any reason, `agy-autoresearch` **auto-pauses immediately** so dirty files never leak into subsequent runs.
+- **Prerequisite:** always run autonomous loops in a dedicated git branch or worktree with a clean working tree (enable `"strictSafety": true` and optionally `"scope": [...]` in `.auto/config.json`). Non-git directories auto-pause on the first non-keep result since changes cannot be reverted.
+- If a git commit, git revert, or `scope` check fails, `agy-autoresearch` **auto-pauses immediately** so uncommitted or out-of-scope files are never overwritten or leaked into subsequent runs.
 - Review `.auto/` scripts before resuming sessions from untrusted repos.
 - See [SECURITY.md](SECURITY.md) for the full threat model and vulnerability reporting instructions.
 
