@@ -7,6 +7,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 FINALIZE="$SCRIPT_DIR/../skills/autoresearch-finalize/finalize.sh"
 
+# Ensure git commits work in clean CI/container environments without global user config.
+export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-test}"
+export GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-test@example.com}"
+export GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME:-test}"
+export GIT_COMMITTER_EMAIL="${GIT_COMMITTER_EMAIL:-test@example.com}"
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 NC='\033[0m'
