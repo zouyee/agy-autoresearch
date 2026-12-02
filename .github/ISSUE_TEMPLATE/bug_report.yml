@@ -1,0 +1,33 @@
+name: Bug report
+description: Report a bug in agy-autoresearch
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `agy-autoresearch doctor`
+      description: Paste the output of `agy-autoresearch doctor` (redact any private paths).
+      render: shell
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "macOS 15 / Node 22.x / agy x.y.z"
+    validations:
+      required: true

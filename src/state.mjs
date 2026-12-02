@@ -20,8 +20,52 @@ export function runtimeDir(workDir) {
 }
 
 const statePath = (workDir) => path.join(runtimeDir(workDir), "state.json");
+const stateLockPath = (workDir) => path.join(runtimeDir(workDir), "state.lock");
+export const workerLogPath = (workDir) => path.join(runtimeDir(workDir), "worker.log");
+export function spillLogsDir(workDir) {
+  const dir = path.join(runtimeDir(workDir), "logs");
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
 
-const DEFAULT = { active: false, paused: false, finalized: false, iterationStartedAt: null, runsSinceActivation: 0, worker: null };
+const DEFAULT = { active: false, paused: false, finalized: false, iterationStartedAt: null, runsSinceActivation: 0, worker: null, lastResult: null };
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms) {
+  Atomics.wait(SLEEP_BUF, 0, 0, ms);
+}
+
+function withStateLock(workDir, fn) {
+  const lock = stateLockPath(workDir);
+  const deadline = Date.now() + 3000;
+  let fd = null;
+  while (fd === null) {
+    try {
+      fd = fs.openSync(lock, "wx");
+    } catch (e) {
+      if (e.code !== "EEXIST") break;
+      const st = fs.statSync(lock, { throwIfNoEntry: false });
+      if (st && Date.now() - st.mtimeMs > 15000) {
+        fs.rmSync(lock, { force: true });
+        continue;
+      }
+      if (Date.now() >= deadline) break;
+      sleepSync(10);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+      fs.rmSync(lock, { force: true });
+    }
+  }
+}
 
 export function readRuntime(workDir) {
   try {
@@ -32,12 +76,15 @@ export function readRuntime(workDir) {
 }
 
 export function writeRuntime(workDir, patch) {
-  const next = { ...readRuntime(workDir), ...patch };
-  const file = statePath(workDir);
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(next));
-  fs.renameSync(tmp, file);
-  return next;
+  return withStateLock(workDir, () => {
+    const cur = readRuntime(workDir);
+    const next = { ...cur, ...(typeof patch === "function" ? patch(cur) : patch) };
+    const file = statePath(workDir);
+    const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(next));
+    fs.renameSync(tmp, file);
+    return next;
+  });
 }
 
 export function isAlive(pid) {

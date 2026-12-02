@@ -2,7 +2,6 @@
 // run_experiment pipeline (benchmark → checks → decide → git → log → hooks).
 // Port of the corresponding parts of pi-autoresearch extensions/pi-autoresearch/index.ts.
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
@@ -11,7 +10,7 @@ import { reconstructState, parseJsonlEntry, firstSuccessfulRun, firstComparableB
 import { TimingCollector, summarizeTiming, timingSummary, formatDuration } from "./timing.mjs";
 import { formatNum, formatSize, truncateTail, isBetter } from "./format.mjs";
 import { fireHook } from "./hooks.mjs";
-import { readRuntime, writeRuntime } from "./state.mjs";
+import { readRuntime, writeRuntime, spillLogsDir } from "./state.mjs";
 import { run } from "./exec.mjs";
 
 export class ToolError extends Error {}
@@ -19,7 +18,10 @@ export class ToolError extends Error {}
 export const EXPERIMENT_MAX_LINES = 10;
 export const EXPERIMENT_MAX_BYTES = 4 * 1024;
 const ROLLING_BYTES = 100 * 1024;
+const MAX_SPILL_LOGS = 50;
+const KILL_GRACE_MS = 1500;
 const DENIED_METRIC_NAMES = new Set(["__proto__", "constructor", "prototype"]);
+const DEFAULT_BRANCHES = new Set(["main", "master"]);
 
 // ---------------------------------------------------------------------------
 // Config (.auto/config.json, always read from the agent's cwd)
@@ -134,7 +136,7 @@ function sortedMedian(values) {
  * null with fewer than 3 data points or zero noise.
  */
 export function computeConfidence(results, segment, direction) {
-  const cur = currentResults(results, segment).filter((r) => (r.status === "keep" || r.status === "discard") && r.metric > 0);
+  const cur = currentResults(results, segment).filter((r) => (r.status === "keep" || r.status === "discard") && Number.isFinite(r.metric));
   if (cur.length < 3) return null;
   const values = cur.map((r) => r.metric);
   const median = sortedMedian(values);
@@ -152,7 +154,7 @@ export function computeConfidence(results, segment, direction) {
   let best = null;
   let prev = null;
   for (const r of cur) {
-    if (r.status !== "keep" || !(r.metric > 0)) continue;
+    if (r.status !== "keep" || !Number.isFinite(r.metric)) continue;
     if (best === null) best = r.metric;
     else if (isBetter(r.metric, best, direction)) {
       prev = best;
@@ -206,13 +208,37 @@ export function parseMetricLines(output) {
 
 /** When `.auto/measure.sh` exists only it may run: env/time/nice/nohup wrappers allowed, chaining refused. */
 export function isMeasureCommand(command) {
-  let cmd = command.trim().replace(/^(?:\w+=\S*\s+)+/, "");
+  if (typeof command !== "string") return false;
+  const trimmed = command.trim();
+  if (!trimmed || /[\r\n;&|`<>]|\$\(/.test(trimmed)) return false;
+  let cmd = trimmed.replace(/^(?:\w+=\S*\s+)+/, "");
   let prev;
   do {
     prev = cmd;
     cmd = cmd.replace(/^(?:env|time|nice|nohup)(?:\s+-\S+(?:\s+\d+)?)*\s+/, "");
   } while (cmd !== prev);
   return /^(?:(?:bash|sh|source)\s+(?:-\w+\s+)*)?(?:\/|\.{1,2}\/|[\w.-]+\/)*(?:autoresearch\.sh|\.auto\/measure\.sh)(?:\s|$)/.test(cmd);
+}
+
+async function isGitRepo(workDir) {
+  const r = await git(workDir, ["rev-parse", "--is-inside-work-tree"], 5000);
+  return r.code === 0 && r.stdout.trim() === "true";
+}
+
+async function inspectGitSafety(workDir) {
+  if (!(await isGitRepo(workDir))) return { inGit: false, warnings: [] };
+  const warnings = [];
+  const br = await git(workDir, ["branch", "--show-current"], 5000);
+  const branch = br.code === 0 ? br.stdout.trim() : "";
+  if (branch && DEFAULT_BRANCHES.has(branch)) {
+    warnings.push(`You are on branch "${branch}". Prefer a dedicated branch (e.g. git checkout -b autoresearch/<goal>) so reverts never touch ${branch}.`);
+  }
+  const st = await git(workDir, ["status", "--porcelain", "--", ".", ...GIT_EXCLUDES], 5000);
+  if (st.code === 0 && st.stdout.trim()) {
+    const count = st.stdout.trim().split("\n").length;
+    warnings.push(`Working tree has ${count} uncommitted change(s) outside .auto/. Commit or stash them before running experiments, or the first discard/crash will revert them.`);
+  }
+  return { inGit: true, branch, warnings };
 }
 
 // ---------------------------------------------------------------------------
@@ -225,6 +251,11 @@ export async function initExperiment(params, cwd) {
   if (typeof params.name !== "string" || !params.name.trim()) throw new ToolError("name is required");
   if (typeof params.metric_name !== "string" || !params.metric_name.trim()) throw new ToolError("metric_name is required");
   const workDir = resolveWorkDir(cwd);
+  const cfg = readConfig(cwd);
+  const safety = await inspectGitSafety(workDir);
+  if (cfg.strictSafety === true && safety.warnings.length) {
+    return { ok: false, text: `❌ strictSafety blocked init_experiment:\n${safety.warnings.map((w) => `- ${w}`).join("\n")}` };
+  }
   const prior = loadState(workDir);
   const isReinit = prior.results.length > 0;
   const direction = params.direction === "higher" ? "higher" : "lower";
@@ -238,7 +269,7 @@ export async function initExperiment(params, cwd) {
   }
   const rt = readRuntime(workDir);
   const wasInactive = !rt.active || rt.paused;
-  writeRuntime(workDir, { active: true, paused: false, finalized: false, iterationStartedAt: Date.now(), runsSinceActivation: 0 });
+  writeRuntime(workDir, { active: true, paused: false, finalized: false, iterationStartedAt: Date.now(), runsSinceActivation: 0, lastResult: null });
 
   let steer = null;
   if (wasInactive) {
@@ -249,6 +280,7 @@ export async function initExperiment(params, cwd) {
   text += `Metric: ${header.metricName} (${header.metricUnit || "unitless"}, ${direction} is better)`;
   if (max !== null) text += `\nMax iterations: ${max} (from .auto/config.json)`;
   if (workDir !== cwd) text += `\nWorking directory: ${workDir}`;
+  if (safety.warnings.length) text += `\n${safety.warnings.map((w) => `⚠️ ${w}`).join("\n")}`;
   text += `\nConfig written to .auto/log.jsonl. Now run the baseline with run_experiment.`;
   if (steer) text += `\n\n── before hook ──\n${steer}`;
   return { ok: true, text };
@@ -258,37 +290,66 @@ export async function initExperiment(params, cwd) {
 // run_experiment pipeline
 // ---------------------------------------------------------------------------
 
-function killTree(pid) {
+function killTree(pid, sig = "SIGTERM") {
   try {
-    process.kill(-pid, "SIGTERM");
+    process.kill(-pid, sig);
   } catch {
     try {
-      process.kill(pid, "SIGTERM");
+      process.kill(pid, sig);
     } catch {
       /* gone */
     }
   }
 }
 
-function tempLogPath() {
-  return path.join(os.tmpdir(), `agy-experiment-${crypto.randomBytes(8).toString("hex")}.log`);
+function killGraceMs() {
+  const v = Number(process.env.AGY_AUTORESEARCH_KILL_GRACE_MS);
+  return Number.isFinite(v) && v >= 50 ? v : KILL_GRACE_MS;
+}
+
+function spillLogPath(workDir) {
+  const dir = spillLogsDir(workDir);
+  try {
+    const entries = fs
+      .readdirSync(dir)
+      .filter((f) => f.endsWith(".log"))
+      .map((f) => {
+        const p = path.join(dir, f);
+        return { p, m: fs.statSync(p, { throwIfNoEntry: false })?.mtimeMs ?? 0 };
+      })
+      .sort((a, b) => b.m - a.m);
+    for (const old of entries.slice(MAX_SPILL_LOGS - 1)) fs.rmSync(old.p, { force: true });
+  } catch {
+    /* best effort */
+  }
+  return path.join(dir, `exp-${Date.now()}-${crypto.randomBytes(4).toString("hex")}.log`);
 }
 
 /** Run the benchmark with streaming TIMING collection, a rolling tail and a full-output spill file. */
-function runBenchmark(command, workDir, timeoutMs, collector, signal) {
+function runBenchmark(command, workDir, timeoutMs, collector, signal, onBenchPid) {
   return new Promise((resolve, reject) => {
     let timedOut = false;
     const child = spawn("bash", ["-c", command], { cwd: workDir, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    if (child.pid) onBenchPid?.(child.pid);
     const chunks = [];
     let chunksBytes = 0;
     let total = 0;
     let tmp;
     let tmpStream;
+    let killTimer = null;
+    const terminate = () => {
+      if (!child.pid) return;
+      killTree(child.pid, "SIGTERM");
+      if (!killTimer) {
+        killTimer = setTimeout(() => child.pid && killTree(child.pid, "SIGKILL"), killGraceMs());
+        killTimer.unref?.();
+      }
+    };
     const onData = (stream) => (data) => {
       collector.feed(data, stream);
       total += data.length;
       if (total > EXPERIMENT_MAX_BYTES && !tmp) {
-        tmp = tempLogPath();
+        tmp = spillLogPath(workDir);
         tmpStream = fs.createWriteStream(tmp);
         for (const c of chunks) tmpStream.write(c);
       }
@@ -299,12 +360,15 @@ function runBenchmark(command, workDir, timeoutMs, collector, signal) {
     };
     child.stdout.on("data", onData("stdout"));
     child.stderr.on("data", onData("stderr"));
-    const timer = timeoutMs > 0 ? setTimeout(() => ((timedOut = true), child.pid && killTree(child.pid)), timeoutMs) : null;
-    const onAbort = () => child.pid && killTree(child.pid);
-    signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = timeoutMs > 0 ? setTimeout(() => ((timedOut = true), terminate()), timeoutMs) : null;
+    const onAbort = () => terminate();
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
     const done = () => {
       if (timer) clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
       signal?.removeEventListener("abort", onAbort);
+      onBenchPid?.(null);
       tmpStream?.end();
     };
     child.on("error", (e) => {
@@ -320,9 +384,30 @@ function runBenchmark(command, workDir, timeoutMs, collector, signal) {
 }
 
 const GIT_EXCLUDES = [`:(exclude,glob)**/${AUTO_DIR}`, `:(exclude,glob)**/${AUTO_DIR}/**`, `:(exclude,glob)**/autoresearch.*`, `:(exclude,glob)**/autoresearch.*/**`];
+const CLEAN_EXCLUDES = ["-e", AUTO_DIR, "-e", `**/${AUTO_DIR}/**`, "-e", "autoresearch.*", "-e", "**/autoresearch.*/**"];
 
 const git = (workDir, args, timeoutMs = 10000) => run("git", args, { cwd: workDir, timeoutMs });
-const sh = (workDir, script, timeoutMs = 10000) => run("bash", ["-c", script], { cwd: workDir, timeoutMs });
+
+async function revertWorkingTree(workDir) {
+  const hasHead = (await git(workDir, ["rev-parse", "--verify", "HEAD"], 5000)).code === 0;
+  const tracked = await git(workDir, ["ls-files", "--", ".", ...GIT_EXCLUDES], 5000);
+  const hasTracked = tracked.code === 0 && tracked.stdout.trim().length > 0;
+  if (hasHead && hasTracked) {
+    const reset = await git(workDir, ["reset", "-q", "HEAD", "--", ".", ...GIT_EXCLUDES]);
+    if (reset.code !== 0) return { ok: false, reason: `git reset failed (exit ${reset.code}): ${(reset.stderr || reset.stdout || reset.error || "").trim().slice(0, 200)}` };
+    const co = await git(workDir, ["checkout", "--", ".", ...GIT_EXCLUDES]);
+    if (co.code !== 0) return { ok: false, reason: `git checkout failed (exit ${co.code}): ${(co.stderr || co.stdout || co.error || "").trim().slice(0, 200)}` };
+  } else if (!hasHead && hasTracked) {
+    const rm = await git(workDir, ["reset", "-q", "--", ".", ...GIT_EXCLUDES]);
+    if (rm.code !== 0) return { ok: false, reason: `git reset failed (exit ${rm.code}): ${(rm.stderr || rm.stdout || rm.error || "").trim().slice(0, 200)}` };
+  }
+  const clean = await git(workDir, ["clean", "-fd", ...CLEAN_EXCLUDES]);
+  if (clean.code !== 0) return { ok: false, reason: `git clean failed (exit ${clean.code}): ${(clean.stderr || clean.stdout || clean.error || "").trim().slice(0, 200)}` };
+  const leftover = await git(workDir, ["status", "--porcelain", "--", ".", ...GIT_EXCLUDES], 5000);
+  if (leftover.code !== 0) return { ok: false, reason: `git status check failed (exit ${leftover.code})` };
+  if (leftover.stdout.trim()) return { ok: false, reason: `working tree still dirty after revert: ${leftover.stdout.trim().split("\n")[0].slice(0, 120)}` };
+  return { ok: true };
+}
 
 function appendPrevLearning(workDir, runNumber, learning) {
   try {
@@ -337,7 +422,9 @@ function appendPrevLearning(workDir, runNumber, learning) {
         const asi = e.asi && typeof e.asi === "object" && !Array.isArray(e.asi) ? e.asi : {};
         e.asi = { ...asi, learning };
         lines[i] = JSON.stringify(e);
-        fs.writeFileSync(jp, lines.join("\n"));
+        const tmp = `${jp}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+        fs.writeFileSync(tmp, lines.join("\n"));
+        fs.renameSync(tmp, jp);
         return;
       }
     }
@@ -374,7 +461,7 @@ export function preflight(params, cwd) {
  * The whole experiment. Returns `{ logged, text }`. Throws Error("aborted") when `signal` fires
  * mid-run (nothing is logged, git untouched).
  */
-export async function runExperiment(params, cwd, { signal, onStart } = {}) {
+export async function runExperiment(params, cwd, { signal, onStart, onBenchPid } = {}) {
   const refused = preflight(params, cwd);
   if (refused) return { logged: false, text: refused };
   const workDir = resolveWorkDir(cwd);
@@ -387,8 +474,8 @@ export async function runExperiment(params, cwd, { signal, onStart } = {}) {
   const timeoutMs = (params.timeout_seconds ?? 600) * 1000;
 
   const hadPriorRun = state.results.length > 0;
+  const lastRunNumber = hadPriorRun ? state.results[state.results.length - 1].run : null;
   const prevLearning = typeof params.prev_learning === "string" ? params.prev_learning.trim() : "";
-  if (prevLearning && hadPriorRun) appendPrevLearning(workDir, state.results.length, prevLearning);
 
   const t0 = Date.now();
   onStart?.(t0);
@@ -397,7 +484,7 @@ export async function runExperiment(params, cwd, { signal, onStart } = {}) {
   let bench;
   let runEndedAt;
   try {
-    bench = await runBenchmark(command, workDir, timeoutMs, collector, signal);
+    bench = await runBenchmark(command, workDir, timeoutMs, collector, signal, onBenchPid);
   } finally {
     runEndedAt = Date.now();
   }
@@ -426,7 +513,7 @@ export async function runExperiment(params, cwd, { signal, onStart } = {}) {
 
   let fullOutputPath = bench.tempFilePath;
   if (!fullOutputPath && (totalBytes > EXPERIMENT_MAX_BYTES || output.split("\n").length > EXPERIMENT_MAX_LINES)) {
-    fullOutputPath = tempLogPath();
+    fullOutputPath = spillLogPath(workDir);
     fs.writeFileSync(fullOutputPath, output);
   }
   const llm = truncateTail(output, { maxLines: EXPERIMENT_MAX_LINES, maxBytes: EXPERIMENT_MAX_BYTES });
@@ -477,9 +564,12 @@ export async function runExperiment(params, cwd, { signal, onStart } = {}) {
   writeRuntime(workDir, { iterationStartedAt: loopEndedAt });
 
   const secondaryMetrics = status === "crash" ? {} : parsedSecondary;
+  const inGit = await isGitRepo(workDir);
   let commit = "";
-  const h = await git(workDir, ["rev-parse", "--short=7", "HEAD"], 5000);
-  if (h.code === 0) commit = h.stdout.trim().slice(0, 7);
+  if (inGit) {
+    const h = await git(workDir, ["rev-parse", "--short=7", "HEAD"], 5000);
+    if (h.code === 0) commit = h.stdout.trim().slice(0, 7);
+  }
 
   const experiment = {
     commit,
@@ -507,7 +597,10 @@ export async function runExperiment(params, cwd, { signal, onStart } = {}) {
 
   // Git: commit code on keep (excluding .auto/), revert code otherwise, always commit .auto/.
   let gitSummary = "";
-  if (status === "keep") {
+  let revertFailed = false;
+  if (!inGit) {
+    gitSummary += status === "keep" ? `\n📝 Git: skipped (not a git repository)` : `\n⚠️ Git: not a git repository — code changes were NOT reverted (${status})`;
+  } else if (status === "keep") {
     const resultData = { status, [state.metricName || "metric"]: metric, ...secondaryMetrics };
     const add = await git(workDir, ["add", "-A", "--", ".", ...GIT_EXCLUDES]);
     if (add.code !== 0) gitSummary += `\n⚠️ Git commit error: git add failed (exit ${add.code}): ${(add.stdout + add.stderr).trim().slice(0, 200)}`;
@@ -527,6 +620,8 @@ export async function runExperiment(params, cwd, { signal, onStart } = {}) {
     }
   }
 
+  if (prevLearning && lastRunNumber !== null) appendPrevLearning(workDir, lastRunNumber, prevLearning);
+
   const entry = { run: state.results.length, ...experiment };
   if (!mergedAsi) delete entry.asi;
   try {
@@ -537,15 +632,14 @@ export async function runExperiment(params, cwd, { signal, onStart } = {}) {
     gitSummary += `\n⚠️ Failed to write .auto/log.jsonl: ${e.message}`;
   }
 
-  if (status !== "keep") {
-    const ex = `':(exclude,glob)**/${AUTO_DIR}' ':(exclude,glob)**/${AUTO_DIR}/**' ':(exclude,glob)**/autoresearch.*' ':(exclude,glob)**/autoresearch.*/**'`;
-    const script = `
-      git reset -q HEAD -- . ${ex} 2>/dev/null || true
-      git checkout -- . ${ex}
-      git clean -fd -e '${AUTO_DIR}' -e '**/${AUTO_DIR}/**' -e 'autoresearch.*' -e '**/autoresearch.*/**' 2>/dev/null
-    `;
-    const r = await sh(workDir, script);
-    gitSummary += r.error ? `\n⚠️ Git revert failed: ${r.error}` : `\n📝 Git: reverted code changes (${status}) — .auto/ preserved`;
+  if (inGit && status !== "keep") {
+    const rev = await revertWorkingTree(workDir);
+    if (rev.ok) {
+      gitSummary += `\n📝 Git: reverted code changes (${status}) — .auto/ preserved`;
+    } else {
+      revertFailed = true;
+      gitSummary += `\n⚠️ Git revert failed: ${rev.reason}`;
+    }
   }
 
   const sessionPaths = [];
@@ -555,7 +649,7 @@ export async function runExperiment(params, cwd, { signal, onStart } = {}) {
   } catch {
     /* ignore */
   }
-  if (sessionPaths.length) {
+  if (inGit && sessionPaths.length) {
     const stage = await git(workDir, ["add", "-A", "--", ...sessionPaths]);
     if (stage.code === 0) {
       const d = await git(workDir, ["diff", "--cached", "--quiet", "--", ...sessionPaths]);
@@ -577,7 +671,7 @@ export async function runExperiment(params, cwd, { signal, onStart } = {}) {
 
   if (baseline !== null) {
     text += `Baseline ${state.metricName}: ${formatNum(baseline, state.metricUnit)}`;
-    if (segmentCount > 1 && metric > 0 && (status === "keep" || status === "discard")) {
+    if (segmentCount > 1 && Number.isFinite(metric) && (status === "keep" || status === "discard")) {
       const deltas = [];
       if (prevBest !== null && prevBest !== 0 && metric !== prevBest) {
         const pb = (((metric - prevBest) / Math.abs(prevBest)) * 100).toFixed(1);
@@ -588,7 +682,7 @@ export async function runExperiment(params, cwd, { signal, onStart } = {}) {
         deltas.push(`${metric > baseline ? "+" : ""}${p0}% vs baseline`);
       }
       text += ` | this: ${formatNum(metric, state.metricUnit)}${deltas.length ? ` (${deltas.join(", ")})` : ""}`;
-    } else if (status === "keep" && metric > 0) text += ` (new baseline)`;
+    } else if (status === "keep" && Number.isFinite(metric)) text += ` (new baseline)`;
     text += "\n";
   }
   const original = firstComparableBaseline(state.results, state.metricName, state.metricUnit, state.bestDirection);
@@ -607,7 +701,7 @@ export async function runExperiment(params, cwd, { signal, onStart } = {}) {
       const bv = bases[name];
       if (bv !== undefined && state.results.length > 1 && bv !== 0) {
         const d = value - bv;
-        p += ` (${d > 0 ? "+" : ""}${((d / bv) * 100).toFixed(1)}%)`;
+        p += ` (${d > 0 ? "+" : ""}${((d / Math.abs(bv)) * 100).toFixed(1)}%)`;
       }
       return p;
     });
@@ -631,10 +725,13 @@ export async function runExperiment(params, cwd, { signal, onStart } = {}) {
   if (after) steers.push(["after", after]);
 
   const limitReached = max !== null && segmentCount >= max;
-  const turns = (readRuntime(workDir).runsSinceActivation ?? 0) + 1;
-  writeRuntime(workDir, { runsSinceActivation: turns });
+  const updatedRt = writeRuntime(workDir, (cur) => ({ runsSinceActivation: (cur.runsSinceActivation ?? 0) + 1 }));
+  const turns = updatedRt.runsSinceActivation;
   const stopReason = autoResumeStopReasonFor({ autoResumeTurns: turns, state });
-  if (limitReached) {
+  if (revertFailed) {
+    text += `\n\n🛑 Git revert failed — autoresearch is now paused so dirty code does not contaminate future runs. Fix git state and resume with {action:"resume"}.`;
+    writeRuntime(workDir, { active: false, paused: true, iterationStartedAt: null });
+  } else if (limitReached) {
     text += `\n\n🛑 Maximum experiments reached (${max}). STOP the experiment loop now.`;
     writeRuntime(workDir, { active: false });
   } else if (stopReason) {

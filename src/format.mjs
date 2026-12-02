@@ -1,25 +1,23 @@
 // Number and output formatting shared by tool results, status and the session summary.
 // Ports of the helpers in pi-autoresearch index.ts / compaction.ts.
 
-function commas(n) {
-  const s = String(Math.round(n));
+function commas(digits) {
   const parts = [];
-  for (let i = s.length; i > 0; i -= 3) parts.unshift(s.slice(Math.max(0, i - 3), i));
+  for (let i = digits.length; i > 0; i -= 3) parts.unshift(digits.slice(Math.max(0, i - 3), i));
   return parts.join(",");
 }
 
 function fmtNum(n, decimals = 0) {
-  if (decimals > 0) {
-    const int = Math.floor(Math.abs(n));
-    const frac = (Math.abs(n) - int).toFixed(decimals).slice(1);
-    return (n < 0 ? "-" : "") + commas(int) + frac;
-  }
-  return commas(n);
+  if (!Number.isFinite(n)) return "—";
+  const fixed = Math.abs(n).toFixed(decimals);
+  const neg = n < 0 && Number(fixed) !== 0 ? "-" : "";
+  const [intPart, fracPart] = fixed.split(".");
+  return neg + commas(intPart) + (fracPart !== undefined ? `.${fracPart}` : "");
 }
 
 /** 15586 → "15,586ms", 1.234 → "1.23s". */
 export function formatNum(value, unit = "") {
-  if (value === null || value === undefined) return "—";
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
   if (value === Math.round(value)) return fmtNum(value) + unit;
   return fmtNum(value, 2) + unit;
 }
@@ -33,7 +31,7 @@ export function formatMetric(value) {
 
 export function formatDelta(value, baseline) {
   if (baseline === null || baseline === undefined || baseline === 0 || value === baseline) return "";
-  const pct = ((value - baseline) / baseline) * 100;
+  const pct = ((value - baseline) / Math.abs(baseline)) * 100;
   return ` (${pct > 0 ? "+" : ""}${pct.toFixed(1)}%)`;
 }
 

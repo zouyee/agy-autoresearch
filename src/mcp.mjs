@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { listTools, callTool, ToolError } from "./tools.mjs";
+import { stopDashboard } from "./dashboard.mjs";
 
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -58,10 +59,21 @@ export function createServer({ write, env = process.env, processCwd = process.cw
     const envCwd = env.AGY_AUTORESEARCH_CWD || env.CLAUDE_PROJECT_DIR;
     if (envCwd && path.isAbsolute(envCwd)) return envCwd;
     const p = path.resolve(processCwd);
-    const bad = p === path.parse(p).root || p === os.homedir() || p.startsWith(PKG_ROOT);
+    const bad = p === path.parse(p).root || p === os.homedir() || p === PKG_ROOT || p.startsWith(PKG_ROOT + path.sep);
     if (bad) throw new ToolError(`no workspace known (server cwd is ${p}); pass "cwd": "<absolute workspace path>"`);
     return p;
   }
+
+  let inFlight = 0;
+  let onDrain = null;
+  const finishOne = () => {
+    inFlight--;
+    if (inFlight === 0 && onDrain) {
+      const fn = onDrain;
+      onDrain = null;
+      fn();
+    }
+  };
 
   async function handle(msg) {
     if (!msg || typeof msg !== "object") return { jsonrpc: "2.0", id: null, error: { code: -32600, message: "invalid request" } };
@@ -108,7 +120,7 @@ export function createServer({ write, env = process.env, processCwd = process.cw
         try {
           const cwd = await resolveCwd(args);
           const r = await callTool(params.name, args, { cwd });
-          return ok(textResult(r.text, false));
+          return ok(textResult(r.text, r.ok === false));
         } catch (e) {
           return ok(textResult(e instanceof ToolError ? e.message : `internal error: ${e?.stack || e}`, true));
         }
@@ -119,29 +131,34 @@ export function createServer({ write, env = process.env, processCwd = process.cw
   }
 
   async function dispatch(raw) {
-    let msg;
+    inFlight++;
     try {
-      msg = JSON.parse(raw);
-    } catch {
-      send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } });
-      return;
+      let msg;
+      try {
+        msg = JSON.parse(raw);
+      } catch {
+        send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } });
+        return;
+      }
+      if (Array.isArray(msg)) {
+        if (!msg.length) return send({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "empty batch" } });
+        const out = (await Promise.all(msg.map(handle))).filter(Boolean);
+        if (out.length) send(out);
+        return;
+      }
+      const r = await handle(msg);
+      if (r) send(r);
+    } finally {
+      finishOne();
     }
-    if (Array.isArray(msg)) {
-      if (!msg.length) return send({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "empty batch" } });
-      const out = (await Promise.all(msg.map(handle))).filter(Boolean);
-      if (out.length) send(out);
-      return;
-    }
-    const r = await handle(msg);
-    if (r) send(r);
   }
 
   let buf = Buffer.alloc(0);
   function feed(chunk) {
     buf = Buffer.concat([buf, chunk]);
     for (;;) {
-      const head = buf.subarray(0, 32).toString("latin1");
-      if (/^Content-Length:/i.test(head.trimStart())) {
+      const head = buf.subarray(0, 64).toString("latin1");
+      if (/^(?:Content-Length|Content-Type):/i.test(head.trimStart())) {
         framing = "lsp";
         const sep = buf.indexOf("\r\n\r\n");
         if (sep < 0) return;
@@ -164,7 +181,18 @@ export function createServer({ write, env = process.env, processCwd = process.cw
       if (line) dispatch(line);
     }
   }
-  return { feed, handle };
+  const drain = (timeoutMs = 5000) =>
+    inFlight === 0
+      ? Promise.resolve()
+      : new Promise((resolve) => {
+          const t = setTimeout(resolve, timeoutMs);
+          t.unref?.();
+          onDrain = () => {
+            clearTimeout(t);
+            resolve();
+          };
+        });
+  return { feed, handle, drain };
 }
 
 function textResult(text, isError) {
@@ -173,7 +201,15 @@ function textResult(text, isError) {
 
 export function serve() {
   const server = createServer({ write: (s) => process.stdout.write(s) });
+  const shutdown = () => {
+    stopDashboard();
+    process.exit(0);
+  };
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
   process.stdin.on("data", (c) => server.feed(c));
-  process.stdin.on("end", () => setTimeout(() => process.exit(0), 100));
-  process.stdout.on("error", () => process.exit(0));
+  process.stdin.on("end", () => {
+    server.drain(5000).then(shutdown);
+  });
+  process.stdout.on("error", shutdown);
 }

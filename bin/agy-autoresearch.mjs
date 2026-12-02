@@ -1,16 +1,20 @@
 #!/usr/bin/env node
 // agy-autoresearch entry point.
-//   agy-autoresearch [serve]                      MCP stdio server
-//   agy-autoresearch run <tool> <json|@file|->    call a tool once (no MCP)
-//   agy-autoresearch status|summary [dir]         print session status or summary
-//   agy-autoresearch export [dir]                 serve the live dashboard until Ctrl-C
+//   agy-autoresearch [serve]                        MCP stdio server
+//   agy-autoresearch run <tool> <json|@file|->      call a tool once (no MCP)
+//   agy-autoresearch status|summary|pause|resume [dir]  manage or inspect a session
+//   agy-autoresearch export [dir]                   serve the live dashboard until Ctrl-C
 //   agy-autoresearch install [--dir d] [--dry-run]  install into Antigravity
-//   agy-autoresearch session-start                SessionStart hook (reads JSON on stdin)
-//   agy-autoresearch worker <job.json>            internal: background experiment runner
+//   agy-autoresearch uninstall [--dir d]            remove from Antigravity
+//   agy-autoresearch doctor [dir] [--dir d]         verify environment, plugin and session
+//   agy-autoresearch session-start                  SessionStart hook (reads JSON on stdin)
+//   agy-autoresearch worker <job.json>              internal: background experiment runner
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const [cmd = "serve", ...rest] = process.argv.slice(2);
+const PKG_VERSION = JSON.parse(fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "package.json"), "utf8")).version;
 
 function flag(name) {
   const i = rest.indexOf(name);
@@ -46,10 +50,13 @@ async function main() {
       return;
     }
     case "status":
-    case "summary": {
+    case "summary":
+    case "pause":
+    case "resume": {
       const { control } = await import("../src/control.mjs");
       const r = await control({ action: cmd }, path.resolve(rest[0] || process.cwd()));
       process.stdout.write(r.text + "\n");
+      process.exitCode = r.ok ? 0 : 1;
       return;
     }
     case "export": {
@@ -65,6 +72,25 @@ async function main() {
       process.stdout.write((await install({ target, dryRun: rest.includes("--dry-run") })) + "\n");
       return;
     }
+    case "uninstall": {
+      const { uninstall } = await import("../src/install.mjs");
+      const target = flag("--dir");
+      process.stdout.write(uninstall({ target }) + "\n");
+      return;
+    }
+    case "doctor": {
+      const { doctor } = await import("../src/install.mjs");
+      const target = flag("--dir");
+      const r = await doctor({ cwd: path.resolve(rest[0] || process.cwd()), target });
+      process.stdout.write(r.text + "\n");
+      process.exitCode = r.ok ? 0 : 1;
+      return;
+    }
+    case "-v":
+    case "--version":
+    case "version":
+      process.stdout.write(`agy-autoresearch ${PKG_VERSION}\n`);
+      return;
     case "-h":
     case "--help":
     case "help":
@@ -72,7 +98,7 @@ async function main() {
         fs
           .readFileSync(new URL(import.meta.url), "utf8")
           .split("\n")
-          .slice(1, 9)
+          .slice(1, 11)
           .map((l) => l.replace(/^\/\/ ?/, ""))
           .join("\n") + "\n",
       );

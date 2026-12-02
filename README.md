@@ -1,76 +1,184 @@
 # agy-autoresearch
 
-Google Antigravity（agy）上的自主实验循环：提出想法 → 跑基准 → 指标变好就提交，变差就回退 → 重复。
+[English](README.md) | [简体中文](README.zh-CN.md)
 
-功能和文件格式对齐 [pi-autoresearch](https://github.com/davebcn87/pi-autoresearch) v2.0.0（MIT，见 [NOTICE](NOTICE)）：同样的 `init_experiment` / `run_experiment` 参数、`.auto/` 目录、`METRIC` / `TIMING` 输出约定、keep/discard 规则、置信度算法、hooks 协议和 finalize 流程。已有的 pi-autoresearch 会话目录可以直接接着跑。
+Autonomous experiment loop for **Google Antigravity (`agy`)**: propose a hypothesis → edit code → run the benchmark → auto-commit improvements, auto-revert regressions → repeat.
 
-零运行时依赖，Node ≥22。
+- **Zero runtime dependencies** — pure Node.js (`>= 22`), macOS & Linux (WSL on Windows)
+- **Built for unattended overnight loops** — detached background workers survive tool-call timeouts; strict process-group cleanup (`SIGTERM` → `SIGKILL`) prevents orphan processes
+- **Safe git & state isolation** — `.auto/` learnings are committed separately from code; file-locked runtime state stays out of git; verified step-by-step reverts auto-pause on failure
+- **Full observability & clean review** — marginal confidence scoring, custom `TIMING` spans, live `127.0.0.1` SSE dashboard, lifecycle hooks, and `finalize.sh` branch splitting
 
-## 工具（MCP）
+---
 
-| 工具 | 作用 |
-| --- | --- |
-| `init_experiment` | 设定会话名、主指标、单位和方向，写入 `.auto/log.jsonl` 的配置头。再次调用会开一个新 segment，重置基线。 |
-| `run_experiment` | 跑 `.auto/measure.sh`（存在时只允许它），基准通过后跑 `.auto/checks.sh`；解析 `METRIC`/`TIMING`；判定 keep / discard / crash / checks_failed；keep 时提交代码，其他情况回退代码；每次都单独提交 `.auto/`；触发 hooks。 |
-| `autoresearch` | 循环控制，对应 pi 的 `/autoresearch` 子命令：`start`、`status`、`pause`、`resume`、`off`、`finalize`、`clear`、`export`、`summary`、`help`。 |
+## Architecture
 
-## Skills
+```text
+Antigravity Agent
+  │  MCP stdio (NDJSON / Content-Length)
+  ▼
+bin/agy-autoresearch.mjs serve (src/mcp.mjs)
+  ├── init_experiment  ──▶ .auto/log.jsonl (config segment) + git safety check
+  ├── run_experiment   ──▶ detached worker (src/worker.mjs)
+  │                          ├── .auto/measure.sh  (METRIC + TIMING)
+  │                          ├── .auto/checks.sh   (optional correctness gate)
+  │                          ├── git commit (keep) or verified revert (discard/crash)
+  │                          ├── git commit .auto/ (learnings isolated from code)
+  │                          └── .auto/hooks/{after,before}.sh
+  └── autoresearch     ──▶ start / status / pause / resume / finalize / clear / export / summary
+                             └── 127.0.0.1 SSE dashboard (assets/template.html)
 
-- `autoresearch-create`：收集目标和指标，写 `.auto/prompt.md`、`measure.sh`、`checks.sh`，然后开始循环。
-- `autoresearch-finalize`：把实验分支拆成若干互不重叠、可以独立评审的分支。
-- `autoresearch-hooks`：编写 `.auto/hooks/before.sh` / `after.sh`，附 9 个示例脚本。
+SessionStart hook (hooks.json) ──▶ rehydrates persisted summary into fresh sessions
+Runtime state (never in git)   ──▶ ~/.cache/agy-autoresearch/<workspace-hash>/
+```
 
-## 用法
+---
 
-在 agy 里直接说：
+## Quick Start
+
+### 1. Install the plugin
+
+#### Option A — Let your AI agent install it
+
+Paste this into Antigravity (or any coding agent):
+
+```text
+Read https://raw.githubusercontent.com/zouyee/agy-autoresearch/main/agent.md and install agy-autoresearch for me.
+```
+
+*(If you already cloned the repo locally, simply tell your agent: `Read agent.md and install agy-autoresearch`.)*
+
+#### Option B — Manual install
+
+```bash
+git clone https://github.com/zouyee/agy-autoresearch.git
+node agy-autoresearch/bin/agy-autoresearch.mjs install
+node agy-autoresearch/bin/agy-autoresearch.mjs doctor
+```
+
+`install` stages a clean copy into `~/.gemini/config/plugins/agy-autoresearch` (respecting `GEMINI_HOME`), runs `agy plugin validate --strict` and `agy plugin enable` when `agy` is available, and self-checks both the live MCP server and `SessionStart` hook (rolling back automatically if any check fails).
+
+Start a **new Antigravity session** to load the tools, skills, and hook.
+
+### 2. Start an optimization loop
+
+Create a dedicated branch first:
+
+```bash
+git checkout -b autoresearch/optimize-tests
+```
+
+Then ask Antigravity:
 
 ```text
 autoresearch: optimize unit test runtime, monitor correctness
 ```
 
-agent 会调用 `autoresearch` {action:"start"}，加载 `autoresearch-create` skill，立即 `init_experiment`，写好会话文件后开始循环。之后可以说"暂停"、"继续"、"看看进度"、"打开 dashboard"、"finalize"。
+The agent calls `autoresearch {action:"start"}`, loads the `autoresearch-create` skill, initializes `.auto/log.jsonl`, writes `.auto/prompt.md` + `.auto/measure.sh` (+ optional `.auto/checks.sh`), establishes the baseline, and loops autonomously.
 
-## 与 pi-autoresearch 的差异
+At any time you can say **"pause"**, **"resume"**, **"show results"**, **"open the dashboard"**, or **"finalize"** — or control the session directly from the terminal.
 
-agy 插件只有 MCP、skills、rules 和 hooks，没有斜杠命令、TUI 和会话内状态，所以下面几处换了实现方式：
+---
 
-| pi-autoresearch | agy-autoresearch |
+## MCP Tools
+
+| Tool | Description |
 | --- | --- |
-| `/autoresearch <子命令>` | `autoresearch` 工具的 `action`；用户用自然语言说，agent 调用 |
-| 编辑器上方的 widget、全屏 dashboard | `autoresearch` {action:"status"} 输出结果表；`export` 的浏览器 dashboard 保留 |
-| Esc 中止当前运行并暂停 | 用户说"暂停"，agent 调用 `pause`，后台运行被终止，不记录 |
-| 单次运行可以持续 600 秒 | agy 超过 180 秒会丢弃工具结果，所以每次实验都在后台 worker 进程里跑。工具最多等 140 秒，没跑完就返回"still running"，再用 `wait: true` 调用 `run_experiment` 会接着等同一次运行，不会重开 |
-| hook 的 stdout 作为 steer 消息 | 追加到本次工具结果末尾（`── after hook ──` / `── before hook ──`） |
-| 会话压缩时注入确定性摘要；`compactEvery`、`compactAtPercent`、`compactAtTokens` | agy 没有压缩钩子：新会话开始时由 SessionStart hook 注入同一份摘要，中途可用 `summary` 获取。这三个配置项不支持 |
-| 激活/暂停状态存在 pi 会话里 | 存在 `~/.cache/agy-autoresearch/<工作目录哈希>/state.json`，不进 git |
-| 自动续跑（`{ continue: true }`），200 轮或连续 20 次以上 discard/crash 时停止 | 由 agent 按 skill 中的 "LOOP FOREVER" 规则继续；同样的两个上限触发时自动暂停（200 轮按自上次启动/恢复以来的实验数计） |
+| `init_experiment` | Set session name, primary metric, unit, and direction (`lower` / `higher`). Appends a config header to `.auto/log.jsonl`; calling again starts a new segment and resets the baseline. Warns on `main`/`master` or dirty trees (or blocks when `strictSafety: true`). |
+| `run_experiment` | Execute `.auto/measure.sh` (mandatory when present; shell chaining refused), then optional `.auto/checks.sh`; parse `METRIC`/`TIMING`; decide `keep` / `discard` / `crash` / `checks_failed`; commit code on `keep` or verify full revert otherwise; commit `.auto/` learnings separately; run hooks. Long runs continue in a detached worker and attach via `wait: true`. |
+| `autoresearch` | Loop control actions: `start`, `status`, `pause`, `resume`, `off`, `finalize`, `clear`, `export`, `summary`, `help`. |
 
-`.auto/config.json` 支持 `workingDir` 和 `maxIterations`。
+## Skills
 
-## 安装
+- **`autoresearch-create`** — Gather goal and metric, author `.auto/prompt.md`, `.auto/measure.sh`, and `.auto/checks.sh`, and run the loop.
+- **`autoresearch-finalize`** — Split kept experiments into clean, non-overlapping, reviewable branches from merge-base and verify the union matches `HEAD`.
+- **`autoresearch-hooks`** — Write `.auto/hooks/before.sh` and `.auto/hooks/after.sh`, with 9 runnable examples (anti-thrash, idea rotation, research search, learnings journal, auto-tag, macOS notifications).
 
-```bash
-node /path/to/agy-autoresearch/bin/agy-autoresearch.mjs install
-```
+---
 
-复制到 `~/.gemini/config/plugins/agy-autoresearch`（遵循 `GEMINI_HOME`），有 `agy` 时执行 `agy plugin validate --strict` 和 `agy plugin enable`，再实际启动一次 MCP 服务和 SessionStart hook 做自检；失败会恢复旧版本。新开会话后生效。
+## CLI Reference
 
-## CLI
+> Tip: run `npm link` inside the repo (or `npm i -g agy-autoresearch` once published) to put `agy-autoresearch` on your `PATH`; otherwise invoke `node /path/to/agy-autoresearch/bin/agy-autoresearch.mjs <command>`.
 
 ```bash
-agy-autoresearch status [dir]      # 结果表
-agy-autoresearch summary [dir]     # 完整会话摘要
-agy-autoresearch export [dir]      # 在前台启动浏览器 dashboard
-agy-autoresearch run <tool> '<json>'
+agy-autoresearch status [dir]               # Results table, baseline/best, confidence
+agy-autoresearch summary [dir]              # Full persisted session summary
+agy-autoresearch pause [dir]                # Pause loop & abort any active worker
+agy-autoresearch resume [dir]               # Resume a paused session
+agy-autoresearch export [dir]               # Serve live SSE browser dashboard until Ctrl-C
+agy-autoresearch doctor [dir] [--dir d]     # Check Node, git, bash, plugin, MCP, hook & session
+agy-autoresearch install [--dir d] [--dry-run]
+agy-autoresearch uninstall [--dir d]
+agy-autoresearch run <tool> '<json|@file|->' # Direct tool invocation (e.g. swarm workers)
+agy-autoresearch --version
 ```
 
-## 安全
+---
 
-`run_experiment` 会执行 `.auto/measure.sh`、`.auto/checks.sh` 和 `.auto/hooks/` 下的脚本，并自动提交和回退代码。请在专用分支或 worktree 上、工作区干净时使用，并在每次会话前检查这些脚本。
+## Configuration (`.auto/config.json`)
 
-## 测试
+```json
+{
+  "workingDir": "/path/to/project",
+  "maxIterations": 50,
+  "strictSafety": true
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `workingDir` | `string` | Redirect session files, commands, and git ops (absolute or relative to workspace root). |
+| `maxIterations` | `number` | Hard experiment ceiling for the current segment before auto-stopping. |
+| `strictSafety` | `boolean` | When `true`, `init_experiment` refuses to start on `main`/`master` or with uncommitted changes outside `.auto/`. |
+
+---
+
+## Compatibility & Differences with `pi-autoresearch`
+
+`agy-autoresearch` is session-format compatible with [pi-autoresearch](https://github.com/davebcn87/pi-autoresearch) v2.0.0 — existing `.auto/` sessions can be resumed directly. Because Antigravity plugins expose MCP tools, skills, rules, and hooks (rather than slash commands, TUI widgets, or compaction hooks), a few mechanisms are adapted:
+
+| `pi-autoresearch` | `agy-autoresearch` |
+| --- | --- |
+| `/autoresearch <subcommand>` | `autoresearch` MCP tool `action` (or CLI `pause`/`resume`/`status`/`export`) |
+| Inline TUI widget & fullscreen dashboard | `autoresearch {action:"status"}` markdown table; browser SSE dashboard (`export`) preserved |
+| `Esc` aborts current run and pauses | `pause` tool action or `agy-autoresearch pause` terminates the background worker & benchmark process group without logging |
+| Single 600s foreground call | Detached background worker; tool waits up to 140s (staying under agy's 180s tool timeout) and returns `"still running"` — follow up with `wait: true` to attach to the same run |
+| Hook stdout injected as steer message | Appended to tool output under `── before hook ──` / `── after hook ──` |
+| Compaction hook (`compactEvery`, `compactAtPercent`, `compactAtTokens`) | `SessionStart` hook injects the same deterministic summary into new sessions; call `summary` mid-session (`compact*` options are not used) |
+| Active/paused state in pi session | File-locked JSON under `~/.cache/agy-autoresearch/<hash>/state.json` (never committed to git) |
+| Auto-resume guards (200 turns / >20 consecutive failures) | Same two limits enforced automatically and auto-pause the loop |
+
+---
+
+## Safety & Security
+
+`run_experiment` executes `.auto/measure.sh`, `.auto/checks.sh`, and `.auto/hooks/*.sh`, and automatically commits or reverts code changes.
+
+- Always work on a dedicated branch or worktree with a clean working tree (enable `"strictSafety": true` to enforce this automatically).
+- If a git revert fails for any reason, `agy-autoresearch` **auto-pauses immediately** so dirty files never leak into subsequent runs.
+- Review `.auto/` scripts before resuming sessions from untrusted repos.
+- See [SECURITY.md](SECURITY.md) for the full threat model and vulnerability reporting instructions.
+
+---
+
+## Development & Testing
 
 ```bash
-npm test                     # node --test（含 test/upstream：上游单元测试，经 shim 对照本移植）
-bash test/finalize_test.sh   # 上游 finalize.sh 测试
+npm run check                # Syntax-check all .mjs modules
+npm test                     # Node unit/behavior/regression/upstream tests + finalize.sh tests
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture notes and contribution guidelines.
+
+---
+
+## Acknowledgments
+
+This project stands on the shoulders of two pioneering open-source projects:
+
+- **[pi-autoresearch](https://github.com/davebcn87/pi-autoresearch)** (by David Cortés & Tobi Lutke) — `agy-autoresearch` is a direct port of `pi-autoresearch` v2.0.0 to Google Antigravity, adopting its `.auto/` session format, `METRIC`/`TIMING` protocol, marginal confidence math, lifecycle hooks, live SSE dashboard, `finalize.sh` branch splitter, and upstream unit tests.
+- **[autoresearch](https://github.com/karpathy/autoresearch)** (by Andrej Karpathy) — the original autonomous experiment-loop concept that sparked this entire family of agent-driven optimization workflows.
+
+## License
+
+MIT — see [LICENSE](LICENSE) and [NOTICE](NOTICE).

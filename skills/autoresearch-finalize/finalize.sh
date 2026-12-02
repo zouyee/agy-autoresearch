@@ -61,22 +61,22 @@ parse_groups() {
   # Serialize JSON fields into flat files so bash can consume them without jq.
   # Node is already a dependency (used by the extension), so no new dep required.
   DATA_DIR=$(mktemp -d)
-  node -e "
-const fs = require('fs');
-const config = JSON.parse(fs.readFileSync('$groups_file', 'utf-8'));
-const outDir = '$DATA_DIR';
-fs.writeFileSync(outDir + '/base', config.base);
-fs.writeFileSync(outDir + '/trunk', config.trunk || 'main');
-fs.writeFileSync(outDir + '/final_tree', config.final_tree);
-fs.writeFileSync(outDir + '/goal', config.goal);
-fs.writeFileSync(outDir + '/count', String(config.groups.length));
+  node -e '
+const fs = require("fs");
+const [groupsFile, outDir] = process.argv.slice(1);
+const config = JSON.parse(fs.readFileSync(groupsFile, "utf-8"));
+fs.writeFileSync(outDir + "/base", config.base);
+fs.writeFileSync(outDir + "/trunk", config.trunk || "main");
+fs.writeFileSync(outDir + "/final_tree", config.final_tree);
+fs.writeFileSync(outDir + "/goal", config.goal);
+fs.writeFileSync(outDir + "/count", String(config.groups.length));
 config.groups.forEach((group, idx) => {
-  fs.writeFileSync(outDir + '/' + idx + '.title', group.title);
-  fs.writeFileSync(outDir + '/' + idx + '.body', group.body);
-  fs.writeFileSync(outDir + '/' + idx + '.last_commit', group.last_commit);
-  fs.writeFileSync(outDir + '/' + idx + '.slug', group.slug);
+  fs.writeFileSync(outDir + "/" + idx + ".title", group.title);
+  fs.writeFileSync(outDir + "/" + idx + ".body", group.body);
+  fs.writeFileSync(outDir + "/" + idx + ".last_commit", group.last_commit);
+  fs.writeFileSync(outDir + "/" + idx + ".slug", group.slug);
 });
-" || fail "Failed to parse $groups_file — check JSON syntax."
+' "$groups_file" "$DATA_DIR" || fail "Failed to parse $groups_file — check JSON syntax."
 
   BASE=$(cat "$DATA_DIR/base")
   TRUNK=$(cat "$DATA_DIR/trunk")
@@ -206,9 +206,18 @@ stash_if_dirty() {
   fi
 }
 
+apply_file_from_commit() {
+  local commit="$1" changed_file="$2"
+  if git cat-file -e "$commit:$changed_file" 2>/dev/null; then
+    git checkout "$commit" -- "$changed_file"
+  else
+    git rm -f --ignore-unmatch --quiet -- "$changed_file"
+  fi
+}
+
 create_group_branch() {
   local i="$1"
-  local title body last_commit slug files group_number branch_name
+  local title body last_commit slug group_number branch_name
 
   title=$(cat "$DATA_DIR/$i.title")
   body=$(cat "$DATA_DIR/$i.body")
@@ -234,7 +243,7 @@ create_group_branch() {
 
   while IFS= read -r changed_file; do
     [ -n "$changed_file" ] || continue
-    git checkout "$last_commit" -- "$changed_file"
+    apply_file_from_commit "$last_commit" "$changed_file"
   done < "$files_path"
   git commit -m "$title" -m "$body"
 
@@ -280,17 +289,18 @@ verify_union_matches_original() {
     last_commit=$(cat "$DATA_DIR/$i.last_commit")
     while IFS= read -r changed_file; do
       [ -n "$changed_file" ] || continue
-      git checkout "$last_commit" -- "$changed_file"
+      apply_file_from_commit "$last_commit" "$changed_file"
     done < "$DATA_DIR/$i.files"
   done
   # --allow-empty: when all groups cover all files, the checkout leaves
   # nothing staged — the diff against FINAL_TREE is what matters, not this commit.
   git commit --allow-empty -m "verify: union of all groups" --quiet
 
-  local non_session_diff=""
-  for changed_file in $(git diff --name-only HEAD "$FINAL_TREE" 2>/dev/null); do
+  local non_session_diff="" changed_file
+  while IFS= read -r -d '' changed_file; do
+    [ -n "$changed_file" ] || continue
     is_session_file "$changed_file" || non_session_diff="$non_session_diff $changed_file"
-  done
+  done < <(git diff --name-only -z HEAD "$FINAL_TREE" 2>/dev/null)
 
   git checkout "$ORIG_BRANCH" --quiet 2>/dev/null || true
   git branch -D "$verify_branch" 2>/dev/null || true
@@ -306,14 +316,15 @@ verify_union_matches_original() {
 }
 
 verify_no_session_artifacts() {
-  local clean=true
+  local clean=true changed_file
   for branch in "${CREATED_BRANCHES[@]}"; do
-    for changed_file in $(git diff-tree --no-commit-id --name-only -r "$(git rev-parse "$branch")" 2>/dev/null); do
+    while IFS= read -r -d '' changed_file; do
+      [ -n "$changed_file" ] || continue
       if is_session_file "$changed_file"; then
         echo -e "${RED}✗ Session artifact '$changed_file' in branch $branch!${NC}"
         clean=false
       fi
-    done
+    done < <(git diff-tree --no-commit-id --name-only -r -z "$(git rev-parse "$branch")" 2>/dev/null)
   done
 
   if [ "$clean" = true ]; then

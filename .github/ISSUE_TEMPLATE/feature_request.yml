@@ -1,0 +1,23 @@
+name: Feature request
+description: Propose an enhancement or new capability
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / motivation
+      description: What workflow or optimization scenario is currently awkward or unsupported?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the interface, CLI/MCP behavior, or config you'd like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: pi-autoresearch compatibility notes (optional)
+      description: Does this affect `.auto/log.jsonl`, `METRIC`/`TIMING` syntax, or hooks?

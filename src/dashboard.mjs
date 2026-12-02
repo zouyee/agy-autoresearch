@@ -63,6 +63,8 @@ function openInBrowser(url) {
   child.unref();
 }
 
+const LOCAL_HOST_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
+
 /** Start (or reuse) the dashboard server for `workDir`. Returns the URL. */
 export async function exportDashboard(workDir, { open = true, keepAlive = false } = {}) {
   const jp = logPath(workDir);
@@ -70,6 +72,11 @@ export async function exportDashboard(workDir, { open = true, keepAlive = false 
   if (!(server && serverWorkDir === workDir)) {
     stopDashboard();
     const s = http.createServer((req, res) => {
+      const host = req.headers.host;
+      if (host && !LOCAL_HOST_RE.test(host)) {
+        res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+        return res.end("Forbidden: invalid Host header");
+      }
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       if (url.pathname === "/events") {
         res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
@@ -102,7 +109,7 @@ export async function exportDashboard(workDir, { open = true, keepAlive = false 
     serverPort = s.address().port;
     serverWorkDir = workDir;
     watched = jp;
-    fs.watchFile(jp, { interval: 1000 }, broadcast);
+    fs.watchFile(jp, { interval: 1000, persistent: keepAlive }, broadcast);
   }
   const url = `http://127.0.0.1:${serverPort}`;
   if (open && !process.env.AGY_AUTORESEARCH_NO_BROWSER) openInBrowser(url);

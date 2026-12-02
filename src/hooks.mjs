@@ -8,7 +8,10 @@ import { hookScriptPath, logPath } from "./paths.mjs";
 
 const TIMEOUT_MS = 30000;
 const STDOUT_MAX_BYTES = 8 * 1024;
+const STDERR_MAX_BYTES = 8 * 1024;
 const TRUNCATION_MARKER = "\n…[truncated: hook stdout exceeded 8KB]";
+const STDERR_TRUNCATION_MARKER = "\n…[truncated: hook stderr exceeded 8KB]";
+const isWin = process.platform === "win32";
 
 function truncateAtBoundary(buf) {
   const nl = buf.lastIndexOf(0x0a);
@@ -30,23 +33,49 @@ function isExecutableFile(p) {
 
 const NOT_FIRED = { fired: false, stdout: "", stderr: "", exitCode: null, timedOut: false, durationMs: 0 };
 
-export function runHook(payload) {
+export function runHook(payload, { timeoutMs = TIMEOUT_MS } = {}) {
   const script = hookScriptPath(payload.cwd, payload.event);
   if (!isExecutableFile(script)) return Promise.resolve(NOT_FIRED);
   const t0 = Date.now();
   return new Promise((resolve) => {
-    const child = spawn("bash", [script], { cwd: payload.cwd });
+    const child = spawn("bash", [script], { cwd: payload.cwd, detached: !isWin });
     let stdout = "";
     let stdoutBytes = 0;
-    let full = false;
+    let stdoutFull = false;
     let stderr = "";
+    let stderrBytes = 0;
+    let stderrFull = false;
     let timedOut = false;
+    let done = false;
+    let forceCloseTimer = null;
+    const finish = (exitCode, extraErr = "") => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (forceCloseTimer) clearTimeout(forceCloseTimer);
+      resolve({ fired: true, stdout, stderr: extraErr ? (stderr ? `${stderr}\n${extraErr}` : extraErr) : stderr, exitCode, timedOut, durationMs: Date.now() - t0 });
+    };
+    const killGroup = () => {
+      try {
+        if (!isWin && child.pid) process.kill(-child.pid, "SIGKILL");
+        else child.kill("SIGKILL");
+      } catch {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          /* already gone */
+        }
+      }
+    };
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGKILL");
-    }, TIMEOUT_MS);
+      killGroup();
+      // If a detached grandchild still holds stdio open, never hang past timeout.
+      forceCloseTimer = setTimeout(() => finish(null), 500);
+      forceCloseTimer.unref?.();
+    }, Math.max(1, timeoutMs));
     child.stdout.on("data", (chunk) => {
-      if (full) return;
+      if (stdoutFull) return;
       const remaining = STDOUT_MAX_BYTES - stdoutBytes;
       if (chunk.length <= remaining) {
         stdout += chunk.toString("utf8");
@@ -54,16 +83,19 @@ export function runHook(payload) {
         return;
       }
       stdout += truncateAtBoundary(chunk.subarray(0, remaining)).toString("utf8") + TRUNCATION_MARKER;
-      full = true;
+      stdoutFull = true;
     });
-    child.stderr.on("data", (c) => (stderr += c.toString("utf8")));
-    let done = false;
-    const finish = (exitCode, extraErr = "") => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      resolve({ fired: true, stdout, stderr: extraErr ? (stderr ? `${stderr}\n${extraErr}` : extraErr) : stderr, exitCode, timedOut, durationMs: Date.now() - t0 });
-    };
+    child.stderr.on("data", (chunk) => {
+      if (stderrFull) return;
+      const remaining = STDERR_MAX_BYTES - stderrBytes;
+      if (chunk.length <= remaining) {
+        stderr += chunk.toString("utf8");
+        stderrBytes += chunk.length;
+        return;
+      }
+      stderr += truncateAtBoundary(chunk.subarray(0, remaining)).toString("utf8") + STDERR_TRUNCATION_MARKER;
+      stderrFull = true;
+    });
     child.on("error", (e) => finish(null, e.message));
     child.on("close", (code) => finish(code));
     child.stdin.on("error", () => {});

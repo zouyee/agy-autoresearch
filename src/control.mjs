@@ -115,7 +115,7 @@ export async function control(args, cwd) {
     }
     case "pause": {
       const aborted = await abortWorker(workDir);
-      writeRuntime(workDir, { active: false, paused: true, iterationStartedAt: null });
+      writeRuntime(workDir, { active: false, paused: true, iterationStartedAt: null, ...(aborted ? {} : { lastResult: null }) });
       return {
         ok: true,
         text: `⏸ Autoresearch paused${aborted ? " — aborted the running experiment (not logged; working tree left as is)" : ""}. Stop the loop now. Resume with {action:"resume"}; stop for good with {action:"finalize"} or by deleting .auto/.`,
@@ -124,7 +124,7 @@ export async function control(args, cwd) {
     case "off": {
       if (hasPrompt) return control({ ...args, action: "pause" }, cwd);
       const aborted = await abortWorker(workDir);
-      writeRuntime(workDir, { active: false, paused: false });
+      writeRuntime(workDir, { active: false, paused: false, lastResult: null });
       stopDashboard();
       return { ok: true, text: aborted ? "Autoresearch mode OFF — aborted current run" : "Autoresearch mode OFF" };
     }
@@ -141,7 +141,7 @@ export async function control(args, cwd) {
       const aborted = await abortWorker(workDir);
       const state = loadState(workDir);
       const hasRuns = state.results.length > 0;
-      writeRuntime(workDir, { active: false, paused: false, finalized: hasRuns });
+      writeRuntime(workDir, { active: false, paused: false, finalized: hasRuns, lastResult: null });
       stopDashboard();
       const head = `🛑 Autoresearch loop stopped${aborted ? " (aborted the running experiment)" : ""}.`;
       if (!hasRuns) return { ok: true, text: `${head} No experiments were logged, so there is nothing to finalize.` };
@@ -151,7 +151,7 @@ export async function control(args, cwd) {
       const aborted = await abortWorker(workDir);
       const c = sessionFileCandidates(workDir, "log");
       for (const p of [c.current, c.legacy]) fs.rmSync(p, { force: true });
-      writeRuntime(workDir, { active: false, paused: hasPrompt, finalized: false, iterationStartedAt: null });
+      writeRuntime(workDir, { active: false, paused: hasPrompt, finalized: false, iterationStartedAt: null, lastResult: null });
       stopDashboard();
       return {
         ok: true,

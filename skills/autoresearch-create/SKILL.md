@@ -106,11 +106,13 @@ JSON config file that lives in `.auto/` under the workspace root (the `cwd` the 
 
 - **`maxIterations`** (number) — maximum experiments before auto-stopping.
 - **`workingDir`** (string) — override the directory for all autoresearch operations: file I/O (`.auto/log.jsonl`, `.auto/prompt.md`, `.auto/measure.sh`, `.auto/checks.sh`, `.auto/ideas.md`), command execution, and git operations. Supports absolute paths or relative paths (resolved against the workspace root). The config file itself always stays under the workspace root. Fails if the directory doesn't exist.
+- **`strictSafety`** (boolean) — when `true`, `init_experiment` refuses to initialize on default branches (`main`/`master`) or when the working tree has uncommitted changes outside `.auto/`.
 
 ```json
 {
   "workingDir": "/path/to/project",
-  "maxIterations": 50
+  "maxIterations": 50,
+  "strictSafety": true
 }
 ```
 

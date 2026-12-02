@@ -75,14 +75,33 @@ test("export serves the dashboard and the session log over HTTP", async () => {
   }
 });
 
-test("CLI run and status", () => {
-  const cwd = repo({ conf: "N=7\n", ".auto/measure.sh": MEASURE });
+test("CLI run, status, pause, resume, doctor, uninstall and version", () => {
+  const cwd = repo({ conf: "N=7\n", ".auto/measure.sh": MEASURE, ".auto/prompt.md": "# Autoresearch: cli\n" });
   const run = (...a) => spawnSync(process.execPath, [BIN, ...a], { cwd, encoding: "utf8", env: process.env });
+  assert.match(run("--version").stdout, /^agy-autoresearch \d+\.\d+\.\d+/);
   assert.equal(run("run", "init_experiment", JSON.stringify({ cwd, name: "cli", metric_name: "total_ms" })).status, 0);
   const r = run("run", "run_experiment", JSON.stringify({ cwd, description: "baseline" }));
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /KEEP #1/);
   assert.match(run("status", cwd).stdout, /\| 1 \| [0-9a-f]{7} \| 7 \| keep \| baseline \|/);
+
+  const paused = run("pause", cwd);
+  assert.equal(paused.status, 0, paused.stderr);
+  assert.match(paused.stdout, /Autoresearch paused/);
+  const resumed = run("resume", cwd);
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.match(resumed.stdout, /Autoresearch resumed/);
+
+  const pluginsDir = fs.mkdtempSync(path.join(cwd, "plugins-"));
+  const inst = run("install", "--dir", pluginsDir);
+  assert.equal(inst.status, 0, inst.stderr);
+  const doc = run("doctor", cwd, "--dir", pluginsDir);
+  assert.equal(doc.status, 0, doc.stdout + doc.stderr);
+  assert.match(doc.stdout, /Node\.js v/);
+  assert.match(doc.stdout, /SessionStart hook:/);
+  const uninst = run("uninstall", "--dir", pluginsDir);
+  assert.equal(uninst.status, 0, uninst.stderr);
+  assert.equal(fs.existsSync(path.join(pluginsDir, "agy-autoresearch")), false);
 });
 
 test("plugin validates with agy when available", { skip: spawnSync("agy", ["--version"]).status !== 0 }, () => {

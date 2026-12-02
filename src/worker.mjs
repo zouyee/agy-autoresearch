@@ -9,7 +9,7 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { runExperiment, resolveWorkDir } from "./experiment.mjs";
-import { runtimeDir, readRuntime, writeRuntime, isAlive } from "./state.mjs";
+import { runtimeDir, readRuntime, writeRuntime, isAlive, workerLogPath } from "./state.mjs";
 import { formatDuration } from "./timing.mjs";
 
 const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "agy-autoresearch.mjs");
@@ -30,20 +30,39 @@ const readJson = (file) => {
   }
 };
 
+const ABORTED_RESULT = {
+  logged: false,
+  aborted: true,
+  text: "⏸ Experiment aborted (autoresearch paused). Nothing was logged; the working tree was not committed or reverted.",
+};
+
+function readWorkerLogTail(workDir) {
+  try {
+    const p = workerLogPath(workDir);
+    if (!fs.existsSync(p)) return "";
+    const txt = fs.readFileSync(p, "utf8").trim();
+    if (!txt) return "";
+    return txt.split("\n").slice(-20).join("\n").slice(-1500);
+  } catch {
+    return "";
+  }
+}
+
 /** Entry point of `agy-autoresearch worker <job.json>`. */
 export async function workerMain(jobFile) {
   const job = readJson(jobFile);
   if (!job) process.exit(2);
+  const workDir = resolveWorkDir(job.cwd);
   const ac = new AbortController();
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => ac.abort());
+  const onBenchPid = (benchPid) => {
+    writeRuntime(workDir, (cur) => (cur.worker?.id === job.id ? { worker: { ...cur.worker, benchPid } } : {}));
+  };
   let result;
   try {
-    result = await runExperiment(job.params, job.cwd, { signal: ac.signal });
+    result = await runExperiment(job.params, job.cwd, { signal: ac.signal, onBenchPid });
   } catch (e) {
-    result =
-      e?.message === "aborted"
-        ? { logged: false, aborted: true, text: "⏸ Experiment aborted (autoresearch paused). Nothing was logged; the working tree was not committed or reverted." }
-        : { logged: false, text: `💥 run_experiment internal error: ${e?.stack || e}` };
+    result = e?.message === "aborted" ? ABORTED_RESULT : { logged: false, text: `💥 run_experiment internal error: ${e?.stack || e}` };
   }
   writeJson(job.resultFile, result);
   process.exit(0);
@@ -54,21 +73,44 @@ function spawnWorker(params, cwd, workDir) {
   const id = crypto.randomBytes(6).toString("hex");
   const jobFile = path.join(dir, `job-${id}.json`);
   const resultFile = path.join(dir, `result-${id}.json`);
-  writeJson(jobFile, { params, cwd, resultFile });
-  const child = spawn(process.execPath, [BIN, "worker", jobFile], { cwd: workDir, detached: true, stdio: "ignore" });
+  writeJson(jobFile, { id, params, cwd, resultFile });
+  let errFd = null;
+  try {
+    errFd = fs.openSync(workerLogPath(workDir), "w");
+  } catch {
+    errFd = null;
+  }
+  let child;
+  try {
+    child = spawn(process.execPath, [BIN, "worker", jobFile], {
+      cwd: workDir,
+      detached: true,
+      stdio: ["ignore", "ignore", errFd ?? "ignore"],
+    });
+  } finally {
+    if (errFd !== null) {
+      try {
+        fs.closeSync(errFd);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
   child.unref();
-  const worker = { id, pid: child.pid, startedAt: Date.now(), description: params.description || "", jobFile, resultFile };
-  writeRuntime(workDir, { worker });
+  const worker = { id, pid: child.pid, benchPid: null, startedAt: Date.now(), description: params.description || "", jobFile, resultFile };
+  writeRuntime(workDir, { worker, lastResult: null });
   return worker;
 }
 
 function cleanup(workDir, worker, result) {
   for (const f of [worker.jobFile, worker.resultFile]) fs.rmSync(f, { force: true });
-  const patch = {};
-  if (readRuntime(workDir).worker?.id === worker.id) patch.worker = null;
-  // Kept so a second waiter (or a retry after a lost tool result) can still read it.
-  if (result) patch.lastResult = { id: worker.id, description: worker.description, finishedAt: Date.now(), ...result };
-  if (Object.keys(patch).length) writeRuntime(workDir, patch);
+  writeRuntime(workDir, (cur) => {
+    const patch = {};
+    if (cur.worker?.id === worker.id) patch.worker = null;
+    // Kept so a second waiter (or a retry after a lost tool result) can still read it.
+    if (result) patch.lastResult = { id: worker.id, description: worker.description, finishedAt: Date.now(), ...result };
+    return patch;
+  });
 }
 
 /** Wait for the worker's result until `deadline`. Returns the result or null if still running. */
@@ -87,9 +129,15 @@ async function waitFor(workDir, worker, deadline) {
         return late;
       }
       const last = readRuntime(workDir).lastResult;
-      if (last?.id === worker.id) return last; // another waiter already collected it
+      if (last?.id === worker.id) return last; // another waiter or abortWorker already recorded it
       cleanup(workDir, worker);
-      return { logged: false, text: "💥 Experiment worker exited without a result. Nothing was logged; check the working tree with git status before the next run." };
+      const tail = readWorkerLogTail(workDir);
+      return {
+        logged: false,
+        text:
+          "💥 Experiment worker exited without a result. Nothing was logged; check the working tree with git status before the next run." +
+          (tail ? `\n\n── worker stderr ──\n${tail}` : ""),
+      };
     }
     if (Date.now() >= deadline) return null;
     await new Promise((res) => setTimeout(res, POLL_MS));
@@ -151,6 +199,19 @@ export async function runExperimentTool(params, cwd, { preflight }) {
   return { ok: r.logged || !!r.aborted, text: note + r.text };
 }
 
+function hardKill(pid) {
+  if (!pid) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      /* gone */
+    }
+  }
+}
+
 /** Kill a running worker (pause/finalize/clear). Returns true if one was running. */
 export async function abortWorker(workDir) {
   const worker = readRuntime(workDir).worker;
@@ -164,14 +225,11 @@ export async function abortWorker(workDir) {
     }
     const until = Date.now() + 5000;
     while (isAlive(worker.pid) && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
-    if (isAlive(worker.pid)) {
-      try {
-        process.kill(worker.pid, "SIGKILL");
-      } catch {
-        /* gone */
-      }
-    }
+    const latest = readRuntime(workDir).worker;
+    const benchPid = latest?.id === worker.id ? latest.benchPid : worker.benchPid;
+    if (isAlive(worker.pid)) hardKill(worker.pid);
+    if (benchPid && isAlive(benchPid)) hardKill(benchPid);
   }
-  cleanup(workDir, worker);
+  cleanup(workDir, worker, alive ? ABORTED_RESULT : undefined);
   return alive;
 }

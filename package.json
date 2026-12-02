@@ -1,9 +1,32 @@
 {
   "name": "agy-autoresearch",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "description": "Autonomous experiment loop for Antigravity: try an idea, measure it, keep improvements, revert regressions.",
   "type": "module",
   "license": "MIT",
+  "author": "zouyee",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zouyee/agy-autoresearch.git"
+  },
+  "homepage": "https://github.com/zouyee/agy-autoresearch#readme",
+  "bugs": {
+    "url": "https://github.com/zouyee/agy-autoresearch/issues"
+  },
+  "keywords": [
+    "antigravity",
+    "agy",
+    "autoresearch",
+    "mcp",
+    "autonomous",
+    "benchmark",
+    "optimization",
+    "experiment"
+  ],
+  "os": [
+    "darwin",
+    "linux"
+  ],
   "bin": {
     "agy-autoresearch": "bin/agy-autoresearch.mjs"
   },
@@ -17,6 +40,9 @@
     "mcp_config.json",
     "hooks.json",
     "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "SECURITY.md",
     "LICENSE",
     "NOTICE"
   ],
@@ -24,6 +50,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "check": "node -e 'const fs=require(\"fs\"),cp=require(\"child_process\");for(const d of [\"bin\",\"src\",\"test\",\"test/upstream\"])for(const f of fs.readdirSync(d))if(f.endsWith(\".mjs\")){const r=cp.spawnSync(process.execPath,[\"--check\",d+\"/\"+f],{stdio:\"inherit\"});if(r.status!==0)process.exit(r.status);}'",
     "test": "node --test test/*.test.mjs test/upstream/*.test.mjs && bash test/finalize_test.sh"
   }
 }

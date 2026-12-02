@@ -617,15 +617,16 @@
     }
 
     function computeMetricRange(runs) {
-      const metrics = runs.filter(run => run.metric > 0).map(run => run.metric);
+      const metrics = runs.filter(run => !isCrashRun(run) && Number.isFinite(run.metric)).map(run => run.metric);
       if (metrics.length === 0) return null;
 
       const rawMin = Math.min(...metrics);
       const rawMax = Math.max(...metrics);
-      const spread = (rawMax - rawMin) || (rawMax * 0.1) || 1;
+      const spread = (rawMax - rawMin) || (Math.abs(rawMax) * 0.1) || 1;
+      const minBound = rawMin >= 0 ? Math.max(0, rawMin - spread * CHART_PADDING_BELOW) : rawMin - spread * CHART_PADDING_BELOW;
 
       return {
-        min: Math.max(0, rawMin - spread * CHART_PADDING_BELOW),
+        min: minBound,
         max: rawMax + spread * CHART_PADDING_ABOVE,
       };
     }
@@ -660,11 +661,11 @@
     }
 
     function isCrashRun(run) {
-      return run.metric === 0 && run.status === 'crash';
+      return run.status === 'crash';
     }
 
     function isDrawableRun(run) {
-      return run.metric > 0 || isCrashRun(run);
+      return Number.isFinite(run.metric) || isCrashRun(run);
     }
 
     function computeChartPoints(geo) {
@@ -1261,7 +1262,7 @@
     }
 
     function shareDrawChart(ctx) {
-      const drawable = session.runs.filter(r => r.metric > 0);
+      const drawable = session.runs.filter(r => !isCrashRun(r) && Number.isFinite(r.metric));
       if (drawable.length === 0) return;
 
       const pad = sharePad();
@@ -1271,9 +1272,9 @@
 
       const vals = drawable.map(r => r.metric);
       const lo = Math.min(...vals), hi = Math.max(...vals);
-      const sp = (hi - lo) || (hi * 0.1) || 1;
-      const minV = Math.max(0, lo - sp * 0.2), maxV = hi + sp * 0.15;
-      const range = Math.max(1, maxV - minV);
+      const sp = (hi - lo) || (Math.abs(hi) * 0.1) || 1;
+      const minV = lo >= 0 ? Math.max(0, lo - sp * 0.2) : lo - sp * 0.2, maxV = hi + sp * 0.15;
+      const range = Math.max(1e-9, maxV - minV);
 
       function toX(i) { return drawable.length <= 1 ? cL + cW / 2 : cL + (i / (drawable.length - 1)) * cW; }
       function toY(v) { return cT + cH - ((v - minV) / range) * cH; }
@@ -1372,7 +1373,7 @@
     function shareVisibleDots(runs) {
       let bestIdx = -1, bestVal = null;
       runs.forEach((r, i) => {
-        if (r.metric > 0 && (bestVal == null || isBetter(r.metric, bestVal))) {
+        if (!isCrashRun(r) && Number.isFinite(r.metric) && (bestVal == null || isBetter(r.metric, bestVal))) {
           bestVal = r.metric;
           bestIdx = i;
         }

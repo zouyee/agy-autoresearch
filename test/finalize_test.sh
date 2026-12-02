@@ -1071,6 +1071,81 @@ EOF
 }
 
 # ---------------------------------------------------------------------------
+# Test: deleted files, spaces in filenames, and quotes in groups.json path
+# ---------------------------------------------------------------------------
+
+test_deleted_file_and_spaces() {
+  TESTS_RUN=$((TESTS_RUN + 1))
+  local REPO
+  REPO=$(setup_repo)
+  cd "$REPO"
+
+  git checkout main --quiet
+  echo "extra" > "file with space.txt"
+  echo "obsolete" > "dead_code.txt"
+  git add "file with space.txt" "dead_code.txt"
+  git commit -m "add space and dead files" --quiet
+
+  git checkout -b autoresearch/deltest-session --quiet
+  local BASE
+  BASE=$(git rev-parse HEAD)
+
+  git rm -q "dead_code.txt"
+  git commit -m "remove dead code" --quiet
+  local C1
+  C1=$(git rev-parse HEAD)
+
+  echo "updated space" > "file with space.txt"
+  git add "file with space.txt"
+  git commit -m "optimize spaced file" --quiet
+  local C2
+  C2=$(git rev-parse HEAD)
+
+  local GROUPS_FILE="$REPO/it's groups.json"
+  cat > "$GROUPS_FILE" << EOF
+{
+  "base": "$BASE",
+  "trunk": "main",
+  "final_tree": "$C2",
+  "goal": "deltest",
+  "groups": [
+    {
+      "title": "Remove dead code",
+      "body": "Metric: 10ms → 9ms (-10%)",
+      "last_commit": "$C1",
+      "slug": "remove-dead"
+    },
+    {
+      "title": "Optimize spaced file",
+      "body": "Metric: 9ms → 7ms (-22%)",
+      "last_commit": "$C2",
+      "slug": "spaced-file"
+    }
+  ]
+}
+EOF
+
+  local OUTPUT
+  OUTPUT=$(bash "$FINALIZE" "$GROUPS_FILE" 2>&1) || { fail_test "deleted file and spaces" "Script failed: $OUTPUT"; cleanup_repo "$REPO"; return; }
+
+  # Group 1 branch must NOT contain dead_code.txt
+  if git cat-file -e "autoresearch/deltest/01-remove-dead:dead_code.txt" 2>/dev/null; then
+    fail_test "deleted file and spaces" "dead_code.txt was not deleted in 01-remove-dead"
+    cleanup_repo "$REPO"
+    return
+  fi
+
+  # Group 2 branch must have updated spaced file and retain dead_code.txt
+  [ "$(git show "autoresearch/deltest/02-spaced-file:file with space.txt")" = "updated space" ] || { fail_test "deleted file and spaces" "wrong spaced file"; cleanup_repo "$REPO"; return; }
+  git cat-file -e "autoresearch/deltest/02-spaced-file:dead_code.txt" 2>/dev/null || { fail_test "deleted file and spaces" "dead_code.txt missing from independent branch 02"; cleanup_repo "$REPO"; return; }
+
+  echo "$OUTPUT" | grep -q "Union of all groups matches" || { fail_test "deleted file and spaces" "Verify didn't pass"; cleanup_repo "$REPO"; return; }
+
+  pass "deleted file and spaces"
+  cleanup_repo "$REPO"
+}
+
+# ---------------------------------------------------------------------------
 # Run all tests
 # ---------------------------------------------------------------------------
 
@@ -1097,6 +1172,7 @@ test_rollback_on_failure
 test_summary_output
 test_stash_on_dirty_tree
 test_single_group
+test_deleted_file_and_spaces
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
