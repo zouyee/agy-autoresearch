@@ -27,6 +27,14 @@ function flag(name) {
 async function main() {
   switch (cmd) {
     case "serve": {
+      if (process.env.AGY_AUTORESEARCH_NO_HOT_RELOAD === "1") {
+        const { serve } = await import("../src/mcp.mjs");
+        return serve();
+      }
+      const { serveProxy } = await import("../src/hot-proxy.mjs");
+      return serveProxy();
+    }
+    case "serve-inner": {
       const { serve } = await import("../src/mcp.mjs");
       return serve();
     }

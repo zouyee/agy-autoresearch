@@ -6,6 +6,7 @@ Autonomous experiment loop for **Google Antigravity (`agy`)**: propose a hypothe
 
 - **Zero runtime dependencies** — pure Node.js (`>= 22`), macOS & Linux (WSL on Windows)
 - **Built for unattended overnight loops** — detached background workers survive tool-call timeouts; strict process-group cleanup (`SIGTERM` → `SIGKILL`) prevents orphan processes
+- **Hot-reloading MCP server** — thin stdio proxy swaps in updated tool code automatically on the next call (even across `install`'s atomic directory swap) with blue-green rollback on boot failure
 - **Safe git & state isolation** — `.auto/` learnings are committed separately from code; file-locked runtime state stays out of git; verified step-by-step reverts auto-pause on failure
 - **Full observability & clean review** — marginal confidence scoring, custom `TIMING` spans, live `127.0.0.1` SSE dashboard, lifecycle hooks, and `finalize.sh` branch splitting
 

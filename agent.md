@@ -64,7 +64,7 @@ Tell the user:
 ## Updating or Uninstalling
 
 ```bash
-# Update from git
+# Update from git (MCP code updates hot-reload automatically on the next tool call)
 git -C ~/.local/src/agy-autoresearch pull --ff-only
 node ~/.local/src/agy-autoresearch/bin/agy-autoresearch.mjs install
 

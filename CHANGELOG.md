@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.2] - 2026-12-02
+
+### Added
+- Zero-dependency MCP stdio hot-reload proxy (`src/hot-proxy.mjs`): `serve` now runs a thin supervisor over `serve-inner` that checks path-based file fingerprints before idle requests, performs blue-green child swaps (surviving `install`'s atomic directory replacement and keeping the healthy old server alive if new code fails to boot), and emits `notifications/tools/list_changed` when tool schemas change. Set `AGY_AUTORESEARCH_NO_HOT_RELOAD=1` to run directly without the proxy.
+- End-to-end hot-reload integration tests (`test/hot-reload.test.mjs`) covering live code edits, atomic directory swaps, syntax-error rollback, `tools/list_changed`, and `Content-Length` framing.
+
 ## [0.0.1] - 2026-12-02
 
 ### Added
