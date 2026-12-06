@@ -1,7 +1,5 @@
 # agy-autoresearch
 
-[English](README.md) | [简体中文](README.zh-CN.md)
-
 Autonomous experiment loop for **Google Antigravity (`agy`)**: propose a hypothesis → edit code → run the benchmark → auto-commit improvements, auto-revert regressions → repeat.
 
 - **Zero runtime dependencies** — pure Node.js (`>= 22`), macOS & Linux (WSL on Windows)
