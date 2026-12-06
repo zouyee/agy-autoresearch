@@ -8,7 +8,8 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { repo, git, MEASURE, read, write, logRuns } from "./helpers.mjs";
 import { formatNum, formatDelta } from "../src/format.mjs";
-import { isMeasureCommand, computeConfidence } from "../src/experiment.mjs";
+import { isMeasureCommand, computeConfidence, preflight, readActiveLock, runExperiment, runLockPath } from "../src/experiment.mjs";
+import { sessionContext } from "../src/session-start.mjs";
 import { runHook } from "../src/hooks.mjs";
 import { callTool } from "../src/tools.mjs";
 import { createServer } from "../src/mcp.mjs";
@@ -303,4 +304,38 @@ test("dashboard keepAlive:false allows clean exit and rejects non-local Host hea
   } finally {
     stopDashboard();
   }
+});
+
+test("active run lock blocks concurrent preflight, warns in SessionStart, and cleans stale locks", async () => {
+  const cwd = session();
+  await call(cwd, "init_experiment", { name: "lock-test", metric_name: "total_ms" });
+  const lp = runLockPath(cwd);
+
+  // Stale lock (dead PID) is automatically removed.
+  fs.writeFileSync(lp, JSON.stringify({ pid: 9999999, branch: "autoresearch/test" }));
+  assert.equal(readActiveLock(cwd), null);
+  assert.equal(fs.existsSync(lp), false);
+
+  // Live lock held by another process blocks preflight and warns SessionStart.
+  fs.writeFileSync(lp, JSON.stringify({ pid: process.ppid, branch: "autoresearch/test" }));
+  try {
+    assert.equal(readActiveLock(cwd)?.pid, process.ppid);
+    assert.match(preflight({}, cwd), /Another autoresearch experiment is already running/);
+    const ctx = sessionContext(cwd);
+    assert.match(ctx, /ACTIVE EXPERIMENT RUNNING/);
+    assert.match(ctx, /git worktree/);
+  } finally {
+    fs.rmSync(lp, { force: true });
+  }
+});
+
+test("strictSafety blocks run_experiment when switched onto default branch main", async () => {
+  const cwd = session({ ".auto/config.json": JSON.stringify({ strictSafety: true }) + "\n" });
+  git(cwd, "checkout", "-b", "autoresearch/safe");
+  await call(cwd, "init_experiment", { name: "branch-guard", metric_name: "total_ms" });
+  git(cwd, "checkout", "-B", "main");
+  const r = await runExperiment({ description: "must refuse on main" }, cwd);
+  assert.equal(r.logged, false);
+  assert.match(r.text, /strictSafety: refusing to run experiment on default branch "main"/);
+  assert.equal(readActiveLock(cwd), null);
 });

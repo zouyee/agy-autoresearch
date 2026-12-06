@@ -10,7 +10,7 @@ import { reconstructState, parseJsonlEntry, firstSuccessfulRun, firstComparableB
 import { TimingCollector, summarizeTiming, timingSummary, formatDuration } from "./timing.mjs";
 import { formatNum, formatSize, truncateTail, isBetter } from "./format.mjs";
 import { fireHook } from "./hooks.mjs";
-import { readRuntime, writeRuntime, spillLogsDir } from "./state.mjs";
+import { readRuntime, writeRuntime, spillLogsDir, runtimeDir } from "./state.mjs";
 import { run } from "./exec.mjs";
 
 export class ToolError extends Error {}
@@ -22,6 +22,61 @@ const MAX_SPILL_LOGS = 50;
 const KILL_GRACE_MS = 1500;
 const DENIED_METRIC_NAMES = new Set(["__proto__", "constructor", "prototype"]);
 const DEFAULT_BRANCHES = new Set(["main", "master"]);
+
+// ---------------------------------------------------------------------------
+// Cross-session active run lock (.auto/.running.lock)
+// ---------------------------------------------------------------------------
+
+export function runLockPath(workDir) {
+  return path.join(runtimeDir(workDir), "running.lock");
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e?.code === "EPERM";
+  }
+}
+
+/** Return active lock metadata if another live process holds the lock, cleaning stale locks. */
+export function readActiveLock(workDir) {
+  const lp = runLockPath(workDir);
+  try {
+    if (!fs.existsSync(lp)) return null;
+    const data = JSON.parse(fs.readFileSync(lp, "utf8"));
+    if (data && isPidAlive(data.pid)) return data;
+    fs.unlinkSync(lp);
+  } catch {
+    /* best effort */
+  }
+  return null;
+}
+
+function acquireRunLock(workDir, { branch, description } = {}) {
+  const lp = runLockPath(workDir);
+  ensureParentDir(lp);
+  const payload = JSON.stringify({
+    pid: process.pid,
+    startedAt: Date.now(),
+    branch: branch || "",
+    description: (description || "").slice(0, 120),
+  });
+  fs.writeFileSync(lp, payload, "utf8");
+}
+
+function releaseRunLock(workDir) {
+  const lp = runLockPath(workDir);
+  try {
+    if (!fs.existsSync(lp)) return;
+    const data = JSON.parse(fs.readFileSync(lp, "utf8"));
+    if (data?.pid === process.pid) fs.unlinkSync(lp);
+  } catch {
+    /* best effort */
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Config (.auto/config.json, always read from the agent's cwd)
@@ -474,6 +529,10 @@ export function preflight(params, cwd) {
   const err = validateWorkDir(cwd);
   if (err) return `❌ ${err}`;
   const workDir = resolveWorkDir(cwd);
+  const activeLock = readActiveLock(workDir);
+  if (activeLock && activeLock.pid !== process.pid) {
+    return `🛑 Another autoresearch experiment is already running in ${workDir} (PID ${activeLock.pid}, branch "${activeLock.branch || "unknown"}"). Wait for it to finish or run unrelated work in a separate git worktree.`;
+  }
   const rt = readRuntime(workDir);
   if (rt.paused) return "⏸ Autoresearch is paused. Do not run experiments; wait until the user asks to resume (autoresearch action \"resume\").";
   if (rt.finalized) return "🛑 Autoresearch was finalized for this directory. Call init_experiment to start a new session.";
@@ -501,6 +560,25 @@ export async function runExperiment(params, cwd, { signal, onStart, onBenchPid }
   const refused = preflight(params, cwd);
   if (refused) return { logged: false, text: refused };
   const workDir = resolveWorkDir(cwd);
+  const cfg = readConfig(cwd);
+  const curBranchRes = await git(workDir, ["branch", "--show-current"], 5000);
+  const curBranch = curBranchRes.code === 0 ? curBranchRes.stdout.trim() : "";
+  if (cfg.strictSafety === true && DEFAULT_BRANCHES.has(curBranch)) {
+    return {
+      logged: false,
+      text: `🛑 strictSafety: refusing to run experiment on default branch "${curBranch}". Switch to a dedicated branch or git worktree (e.g. git worktree add ../${path.basename(workDir)}-auto -b autoresearch/<goal>) so reverts never touch ${curBranch}.`,
+    };
+  }
+  const description = typeof params.description === "string" && params.description.trim() ? params.description.trim() : "";
+  acquireRunLock(workDir, { branch: curBranch, description });
+  try {
+    return await runExperimentLocked(params, cwd, workDir, { signal, onStart, onBenchPid });
+  } finally {
+    releaseRunLock(workDir);
+  }
+}
+
+async function runExperimentLocked(params, cwd, workDir, { signal, onStart, onBenchPid } = {}) {
   const state = loadState(workDir);
   const max = readMaxExperiments(cwd);
   const mp = measurePath(workDir);

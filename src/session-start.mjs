@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { hasSessionFiles } from "./paths.mjs";
-import { resolveWorkDir } from "./experiment.mjs";
+import { resolveWorkDir, readActiveLock } from "./experiment.mjs";
 import { readRuntime } from "./state.mjs";
 import { buildSummary } from "./summary.mjs";
 
@@ -39,14 +39,23 @@ export function sessionContext(cwd) {
   if (rt.paused) {
     return `An autoresearch session exists in ${workDir} but is PAUSED. Do not run experiments unless the user asks to resume (tool \`autoresearch\` {action:"resume"}).`;
   }
+  const lock = readActiveLock(workDir);
+  const headerLines = [
+    "# Autoresearch session detected",
+    "",
+    `Working directory: ${workDir}`,
+  ];
+  if (lock) {
+    headerLines.push(
+      `⚠️ ACTIVE EXPERIMENT RUNNING (PID ${lock.pid}, branch "${lock.branch || "unknown"}"): Do NOT edit files, stage, or run git commands in ${workDir} — autoresearch reverts the working tree on discard. For unrelated tasks, create a separate git worktree (e.g. \`git worktree add ../${path.basename(workDir)}-work -b <branch>\`).`,
+    );
+  }
+  headerLines.push(
+    "If the user asks to continue autoresearch (or gives no other task), resume the loop: call `autoresearch` {action:\"resume\"} and follow the `autoresearch-create` skill's loop rules.",
+    "If the user asks for something unrelated, do that instead and leave the session untouched (use a separate git worktree if another session is actively iterating here so reverts cannot overwrite your edits).",
+  );
   let text = buildSummary(workDir, {
-    header: [
-      "# Autoresearch session detected",
-      "",
-      `Working directory: ${workDir}`,
-      "If the user asks to continue autoresearch (or gives no other task), resume the loop: call `autoresearch` {action:\"resume\"} and follow the `autoresearch-create` skill's loop rules.",
-      "If the user asks for something unrelated, do that instead and leave the session untouched.",
-    ].join("\n"),
+    header: headerLines.join("\n"),
   });
   if (text.length > MAX_CHARS) text = `${text.slice(0, MAX_CHARS)}\n…[truncated; call autoresearch {action:"summary"} for the rest]`;
   return text;
