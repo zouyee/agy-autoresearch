@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.4] - 2026-12-06
+
+### Highlights
+- **Cross-session active run lock (`runtimeDir/running.lock`)**: `run_experiment` acquires a live PID lock outside the git tree (`~/.cache/agy-autoresearch/<hash>/running.lock`, never dirtying `.auto/` or code commits) and releases it in `finally`. Concurrent `preflight()` calls fail fast instead of racing on the same working tree or GPU; dead-PID stale locks are cleaned automatically.
+- **Per-run `strictSafety` default-branch guard**: `strictSafety: true` now guards every `run_experiment` call (not just `init_experiment`), refusing to run or revert if the workspace was switched back to `main`/`master` mid-session.
+- **`SessionStart` active-experiment alert & worktree guidance**: new sessions opened in a repo with a live experiment receive an explicit top-level warning not to edit or stage files in that working tree, with a ready-to-use `git worktree add` command for unrelated tasks.
+
+### Added
+- Exported `readActiveLock` and `runLockPath` from `src/experiment.mjs`.
+- Regression tests in `test/regression.test.mjs` covering stale lock auto-cleanup, live lock concurrent preflight blocking, `SessionStart` active-run warnings, and `strictSafety` default-branch refusal on `run_experiment` (86 Node tests + 20 `finalize.sh` tests passing).
+
 ## [0.0.3] - 2026-12-02
 
 ### Added
